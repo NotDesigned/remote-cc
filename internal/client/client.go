@@ -59,7 +59,7 @@ type Config struct {
 	Account     string
 	NoIsSandbox bool // do not set IS_SANDBOX=1 for claude as root
 	RemoteGit   bool // Claude Code's own git calls run on the server, not here
-	NoPrompt    bool // do not append remote-cc's system prompt
+	NoPrompt    bool // do not append remote-cc's system prompt (--no-prompt, RCC_PROMPT=0)
 	// RCB runs claude as this remote-claude-browser profile: its account
 	// (rcb-<id>) and, inside the egress host's namespace, its proxy node.
 	RCB *rcb.Profile
@@ -318,8 +318,10 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 	if err != nil {
 		return 1, err
 	}
+	homeCfg := shadowHome(s.facts, s.acct, s.ccfg)
+	s.conn.Logf("~/.claude in the session: %s", map[bool]string{true: "the account's config dir", false: "unchanged"}[homeCfg != ""])
 	common := remote.Vars("RUN", s.run, "CACHE", s.cache, "R", s.remote, "PROF", s.prof, "CFG", s.ccfg,
-		"ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "SHIM_SHA", shimSHA)
+		"ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "HOMECFG", homeCfg, "SHIM_SHA", shimSHA)
 	// Normally the daemon has already removed everything; this covers a
 	// session that never started.
 	defer func() {
@@ -331,7 +333,9 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 	claudeArgs := s.cfg.ClaudeArgs
 	if !s.cfg.NoPrompt {
 		var added bool
-		claudeArgs, added = withSystemPrompt(claudeArgs, systemPrompt(s.remote, ag.Shell()))
+		p := localPromptInfo(ag.Shell())
+		p.Dir, p.ConfigDir, p.ServerHome, p.HomeShadowed = s.remote, s.ccfg, s.facts["home"], homeCfg != ""
+		claudeArgs, added = withSystemPrompt(claudeArgs, systemPrompt(p))
 		s.conn.Logf("system prompt appended: %v", added)
 	}
 	sandbox := s.facts["uid"] == "0" && !s.cfg.NoIsSandbox

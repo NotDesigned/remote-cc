@@ -16,7 +16,7 @@ import (
 // runSession: rcc [options] HOST [DIR] [-- CLAUDE-ARGS...].
 func runSession(in *invocation) int {
 	c := client.Config{ClaudePath: in.s("--claude"), Profile: in.s("--profile"), Account: in.s("--account"),
-		NoPrompt: in.b("--no-prompt"), NoIsSandbox: in.b("--no-is-sandbox"), RemoteGit: in.b("--remote-git")}
+		NoPrompt: in.b("--no-prompt") || os.Getenv("RCC_PROMPT") == "0", NoIsSandbox: in.b("--no-is-sandbox"), RemoteGit: in.b("--remote-git")}
 	sel, pos := in.s("--rcb"), in.pos
 	if len(pos) == 0 {
 		var host string
