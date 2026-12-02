@@ -68,6 +68,40 @@ set -e
 [ "$rc" = 7 ] || fail "exit code $rc, want 7"
 remote-cc account list "$alias"
 
+step "session: the appended prompt; ~/.claude is the account's config dir; doctor"
+cat > /tmp/fake-claude-env <<'EOF'
+#!/bin/sh
+# Records its arguments and what ~/.claude is, for itself and for a
+# process it starts (as an MCP server would be).
+set -e
+for a; do printf '%s\n--rcc-arg--\n' "$a"; done > argv.txt
+echo marker > "$CLAUDE_CONFIG_DIR/rcc-marker"
+{
+  [ "$(stat -c %d:%i "$HOME/.claude")" = "$(stat -c %d:%i "$CLAUDE_CONFIG_DIR")" ] && echo home-claude=config-dir
+  cat "$HOME/.claude/settings.json"
+  sh -c 'cat ~/.claude/rcc-marker'
+} > env.txt
+EOF
+sudo docker cp /tmp/fake-claude-env rcc-owner:/usr/local/bin/fake-claude-env
+sudo docker exec rcc-owner chmod 755 /usr/local/bin/fake-claude-env
+# Shared settings with a statusLine script on the server: wrong, it runs here.
+sudo docker exec rcc-owner sh -c 'mkdir -p /root/.claude && echo "{\"statusLine\": {\"type\": \"command\", \"command\": \"bash /root/.claude/sl.sh\"}}" > /root/.claude/settings.json'
+rm -f "$proj/argv.txt" "$proj/env.txt"
+tty_run "cd '$proj' && remote-cc --claude /usr/local/bin/fake-claude-env $alias -- -p 'it'\''s a prompt'"
+[ "$(sed -n 1p "$proj/argv.txt")" = --append-system-prompt ] || fail "no appended prompt: $(head -3 "$proj/argv.txt")"
+grep -qF -- "- $proj is the user's project directory" "$proj/argv.txt" || fail "the prompt does not name the project"
+grep -q "hooks, the statusLine command" "$proj/argv.txt" || fail "the prompt does not say where hooks run"
+grep -qx "it's a prompt" "$proj/argv.txt" || fail "claude's own arguments: $(cat "$proj/argv.txt")"
+grep -qx home-claude=config-dir "$proj/env.txt" || fail "the container's .claude is not the account's config dir: $(cat "$proj/env.txt")"
+grep -q statusLine "$proj/env.txt" || fail "shared settings unreadable through the covered .claude: $(cat "$proj/env.txt")"
+[ "$(tail -1 "$proj/env.txt")" = marker ] || fail "a process claude starts does not see the covered .claude"
+expect_fail sudo docker exec rcc-owner test -e /root/.claude/rcc-marker
+tty_run "cd '$proj' && RCC_PROMPT=0 remote-cc --claude /usr/local/bin/fake-claude-env $alias"
+expect_fail grep -q append-system-prompt "$proj/argv.txt"
+remote-cc doctor "$alias" "$proj" | tee /tmp/doctor.out
+grep -q "/root/.claude/sl.sh is a path on the server" /tmp/doctor.out || fail "doctor missed the server path"
+sudo docker exec rcc-owner sh -c 'echo "{}" > /root/.claude/settings.json'
+
 step "session: a command survives a dropped connection"
 cat > /tmp/fake-claude-slow <<'EOF'
 #!/bin/sh
