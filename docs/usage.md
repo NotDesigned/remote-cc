@@ -30,11 +30,31 @@ remote-cc -v <服务器>-cc                         # 显示过程；-vv、-vvv�
 
 - Claude Code 的 Bash 命令在你的电脑上执行，用的是电脑上的 shell 和环境；Read、Edit、Glob、Grep 等文件工具读写的是电脑上的项目目录。项目目录以外的路径指向容器里的文件。
 - Glob、Grep 搜索项目目录时，用电脑上的 ripgrep（`rg`）在电脑上搜索，和本地一样快；电脑上没有 `rg` 时改在容器里经网络逐个读文件，大仓库要几十秒。所以建议在电脑上装 ripgrep（`brew install ripgrep`、`apt install ripgrep`、`winget install BurntSushi.ripgrep.MSVC`）。Claude Code 原生版默认不提供这两个工具（它用 Bash 里的 `grep`、`find`，同样在电脑上执行），需要时在 `--` 后加 `--allowedTools Glob,Grep`。
-- remote-cc 会给 Claude 追加一段说明，告诉它命令在哪台电脑、什么系统上执行，以及项目目录内外的文件分别在哪里。`--no-prompt` 关闭这段说明；你自己传了 `--append-system-prompt-file`，或者 `--` 后第一个参数是 `remote-control`、`mcp` 这类子命令时，remote-cc 不追加。
+- remote-cc 会给 Claude 追加一段说明（`--append-system-prompt`，加不加 `-p` 都一样），告诉它下文「在哪里执行」里的要点：命令、hooks 和 statusLine 在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，用户级配置在容器里的哪个目录。`--no-prompt` 或环境变量 `RCC_PROMPT=0` 关闭这段说明。你自己传的 `--append-system-prompt` 接在它后面（Claude Code 只认最后一个，所以合成一个）；你传了 `--append-system-prompt-file`，或者 `--` 后第一个参数是 `remote-control`、`mcp` 这类子命令时，remote-cc 不追加。
 - 容器里是 root。remote-cc 默认给 claude 设置 `IS_SANDBOX=1`，所以 `--dangerously-skip-permissions` 可用；`--no-is-sandbox` 关闭。
 - Windows 上命令在 Git for Windows 的 bash 里执行。remote-cc 启动前会先在电脑的 shell 里试跑一条命令，失败就停下并显示原因；可以用环境变量 `RCC_SHELL` 指定 bash 的路径。
 - 会话结束时，remote-cc 在电脑上启动的命令（包括后台命令）都会被结束，容器里的挂载也会卸载。关闭终端窗口时同样如此。remote-cc 被 `kill -9` 时，电脑上的命令立即结束，容器里的 Claude Code 在 10 分钟后结束。
 - 同一台服务器 10 分钟内再次启动（会话或 `account`、`device` 命令）会复用上一次的 ssh 连接，不用重新握手。Windows 上没有这一项。
+
+### 在哪里执行
+
+Claude Code 本身跑在容器里，但它的命令和项目文件在你的电脑上：
+
+| 什么 | 在哪里 |
+| --- | --- |
+| Claude Code 本身 | 容器 |
+| 用户级配置：`settings.json`、`CLAUDE.md`、skills、agents、commands、output-styles | 容器里账号的配置目录（`CLAUDE_CONFIG_DIR`，见下文「Claude 账号」）；会话里容器的 `~/.claude` 就是这个目录 |
+| 电脑上的 `~/.claude` | 会话不读取 |
+| Bash 工具、hooks、statusLine 命令、`!` 命令 | 电脑，在同一个项目路径里 |
+| Claude Code 自己调用的 git（作用在项目内） | 电脑；`--remote-git` 时在容器 |
+| Glob、Grep 搜索项目目录用的 `rg` | 电脑；电脑上没有 `rg` 时在容器 |
+| MCP 服务器（stdio）、插件的安装和插件市场的 git | 容器 |
+| Read、Edit、Write 等文件工具，项目目录内 | 电脑上的文件（经挂载） |
+| 文件工具，项目目录外 | 容器里的文件 |
+
+- 要改 Claude 的全局规则、skills 或设置，改容器里账号的配置目录，不要改电脑上的 `~/.claude`。用命名账号或这台电脑自己的账号时，会话的挂载命名空间把这个目录挂到容器的 `~/.claude` 上，所以在会话里写进 `~/.claude` 的内容就是 Claude Code 读取的内容；容器里真正的 `~/.claude` 原样保留，只在这个会话里被遮住，共用的设置照常可用（见下文「Claude 账号」）。`~/.claude` 本身是符号链接、不是目录，或者 claude 装在 `~/.claude` 里时，不做这一步。
+- hooks 和 statusLine 的命令在电脑上执行，命令里写的脚本路径必须是电脑上的路径（例如放在项目目录里，用 `$CLAUDE_PROJECT_DIR/.claude/hooks/x.sh`），不能是容器里的路径；命令里的 `$CLAUDE_CONFIG_DIR` 在电脑上也是容器的路径，用不了。
+- `remote-cc doctor <服务器>-cc [项目目录]` 显示上面这些在你的账号下的实际位置，并检查账号的 `settings.json` 和项目的 `.claude/settings.json`、`.claude/settings.local.json`：statusLine 或 hooks 的命令写了容器里的路径（例如 `/root/…`、账号配置目录下的脚本），而电脑上没有这个文件时给出警告。电脑上存在的路径不报。
 
 ### 断线
 
@@ -64,7 +84,7 @@ remote-cc account logout <服务器>-cc
 ```
 
 - `--account default` 使用容器里共用的 `~/.claude`。
-- 每个 Claude 账号在容器里有自己的目录 `~/.local/share/rcc/accounts/<账号>`，里面是凭据、组织策略和对话历史。`settings.json`、`CLAUDE.md`、`keybindings.json`、`skills`、`agents`、`commands`、`plugins`、`output-styles` 链接到 `~/.claude` 里的同名项，几个账号共用（来自 `internal/scripts/lib/account.sh`）。把某个链接换成真实文件，这个账号就单独使用这一项。用户级的 MCP 服务器不共用，每个账号要单独添加。
+- 每个 Claude 账号在容器里有自己的目录 `~/.local/share/rcc/accounts/<账号>`，里面是凭据、组织策略和对话历史。`settings.json`、`CLAUDE.md`、`keybindings.json`、`skills`、`agents`、`commands`、`plugins`、`output-styles` 链接到 `~/.claude` 里的同名项，几个账号共用（来自 `internal/scripts/lib/account.sh`）；链接经过 `~/.local/share/rcc/shared/claude`（指向 `~/.claude` 的链接），这样会话把 `~/.claude` 换成账号目录时也不会指回自己。把某个链接换成真实文件，这个账号就单独使用这一项。用户级的 MCP 服务器不共用，每个账号要单独添加。
 - 账号分开是为了不混用，不是安全边界：能进这个容器的人都是容器里的 root。不信任的人请部署者给他单独建一个服务器用户。
 
 ## 历史档案

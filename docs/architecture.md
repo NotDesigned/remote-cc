@@ -34,6 +34,18 @@ Claude Code 的工具分两类，所以只替换 shell 不够：
 - **命令**：rcc-shim 连到守护进程的命令 socket，守护进程为它开一条流，电脑上的命令服务执行。连接要带这个会话的一次性 token。
 - **ssh 连接复用**：Linux 和 macOS 上，同一个目标的 ssh 调用经 ControlMaster 复用一条连接；这条连接在最后一次使用后保留 10 分钟（`internal/remote` 的 `MasterPersist`），下一次启动或命令不用重新握手。这条连接可能已经失效却还在（电脑睡眠或换了网络），ssh 要等约 50 秒才放弃它：所以经它的探测 4 秒内没有回答，就让它不再接受新的 ssh 调用（`ssh -O stop`，它上面已有的会话照常进行），重新连接。探测用的 ssh 会话在输出事实之后不退出，接着运行会话的启动脚本（经 stdin 送过去），会话不用再开一个 ssh 通道；Windows 自带的 OpenSSH 不支持复用，因此一次会话只建立一条连接。
 
+## 在哪里执行
+
+| 什么 | 在哪里 | 怎样做到 |
+| --- | --- | --- |
+| Claude Code 本身、MCP 服务器（stdio）、插件安装和插件市场的 git、WebFetch | 容器 | claude 和它启动的进程都在会话的挂载命名空间里 |
+| 用户级配置（`settings.json`、`CLAUDE.md`、skills、agents、commands） | 容器里账号的配置目录 | `CLAUDE_CONFIG_DIR`；会话里容器的 `~/.claude` 也是它（见下文「Claude 账号和历史档案」） |
+| Bash 工具、hooks、statusLine 命令、`!` 命令 | 电脑 | Claude Code 都经 `CLAUDE_CODE_SHELL_PREFIX` 执行，即命令通道 |
+| Claude Code 自己的 git、Glob/Grep 的 `rg`（作用在项目内） | 电脑 | PATH 最前面的 `git`、`rg` 链接（见下文「命令通道」） |
+| 文件工具，项目目录内 / 外 | 电脑上的文件 / 容器里的文件 | 文件通道的同路径挂载 |
+
+hooks 和 statusLine 的命令在电脑上执行，命令里的路径必须在电脑上存在；命令带过去的 `CLAUDE_CONFIG_DIR` 仍是容器里的路径。`remote-cc doctor` 读账号的 `settings.json` 和项目的 `.claude/settings*.json`，命令里出现容器的 home、配置目录、`/root`、`/home` 下的路径而电脑上没有这个文件，或者用了 `$CLAUDE_CONFIG_DIR` 时给出警告；拿不准就不报（`internal/client/doctor.go`）。
+
 ## 一次会话
 
 1. **探测**：一次 ssh 调用，收集容器的系统、架构、uid、HOME、所需程序和 claude 的路径，以及已安装 shim 的 sha256。缺什么就给出明确的报错；连到宿主机而不是容器时，报错会指出这一点。同时在电脑上并行进行：在电脑的 shell 里试跑一条命令（失败就停下），以及 `--rcb` 时向 RCB 取会话授权。
@@ -75,7 +87,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 **进程清理**：会话结束时，电脑上由 remote-cc 启动的所有进程都要结束，即使 remote-cc 被 `kill -9`。Windows 上 remote-cc 启动时把自己放进一个带 `KILL_ON_JOB_CLOSE` 的 Job，之后启动的进程都继承它；Unix 上 remote-cc 派生一个看门狗进程，经一条只有 remote-cc 持有写端的管道登记每个进程组，管道一关闭就先 TERM、1 秒后 KILL，再删除临时目录。命令进程与用户的终端隔离（Unix 上 `setsid`，Windows 上 `CREATE_NO_WINDOW`）。
 
-**告诉 Claude 工具在哪里执行**：Claude 系统提示词里的环境信息描述的是容器。remote-cc 用 `--append-system-prompt` 追加一段固定的说明：Bash 在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，Windows 上 Git Bash 的路径写法。同一台电脑、同一个项目的文本不变，不破坏提示缓存。
+**告诉 Claude 工具在哪里执行**：Claude 系统提示词里的环境信息描述的是容器。remote-cc 用 `--append-system-prompt` 追加一段固定的说明（`internal/client/prompt.go`）：Bash、hooks、statusLine 和 `!` 命令在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，用户级配置在容器里的哪个目录（电脑上的 `~/.claude` 不读取），hooks 和 statusLine 的脚本路径必须是电脑上的路径，以及 Windows 上 Git Bash 的路径写法。同一台电脑、同一个项目、同一个账号的文本不变，不破坏提示缓存。Claude Code 只认最后一个 `--append-system-prompt`，所以用户自己传的会合并进同一个参数；用户传了 `--append-system-prompt-file` 或者第一个参数是 claude 的子命令时不追加。`--no-prompt`、`RCC_PROMPT=0` 关闭。
 
 ## 文件通道
 
@@ -85,8 +97,9 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 ## Claude 账号和历史档案
 
-- **Claude 账号**：一个 Claude 账号除了凭据，还有 `.claude.json` 里的账号信息和组织策略文件，只换凭据会身份不一致。所以每个账号在容器里有自己的目录 `~/.local/share/rcc/accounts/<账号>`，claude 经 `CLAUDE_CONFIG_DIR` 使用它；个人设置通过链接共用（清单在 `internal/scripts/lib/account.sh`）。长期令牌存在账号目录的 `.rcc-oauth-token`（0600），会话里导出为 `CLAUDE_CODE_OAUTH_TOKEN`。不指定账号时用这台电脑自己的账号，名字和它的历史档案相同。
+- **Claude 账号**：一个 Claude 账号除了凭据，还有 `.claude.json` 里的账号信息和组织策略文件，只换凭据会身份不一致。所以每个账号在容器里有自己的目录 `~/.local/share/rcc/accounts/<账号>`，claude 经 `CLAUDE_CONFIG_DIR` 使用它；个人设置通过链接共用（清单在 `internal/scripts/lib/account.sh`）。链接指向 `~/.local/share/rcc/shared/claude/<项>`，`shared/claude` 是指向默认配置目录的链接；直接指向 `~/.claude/<项>` 的旧链接在会话开始时改过来。长期令牌存在账号目录的 `.rcc-oauth-token`（0600），会话里导出为 `CLAUDE_CODE_OAUTH_TOKEN`。不指定账号时用这台电脑自己的账号，名字和它的历史档案相同。
 - **历史档案**：同路径挂载让两台电脑上路径相同的项目在容器里重合。挂载脚本在私有命名空间里把 `~/.local/share/rcc/profiles/<历史档案>/projects` 和 `history.jsonl` bind mount 到账号配置目录的同名位置，只有这个会话里的 claude 看得到。命名账号下历史档案名加 `@<账号>` 后缀。
+- **容器的 `~/.claude`**：Claude（或它照着做的说明）常把全局规则、skills 写进 `~/.claude`，但有 `CLAUDE_CONFIG_DIR` 时 Claude Code 不读那里。所以挂载脚本（`internal/session/mount.sh`）在绑定历史档案之后，把账号配置目录 `mount --rbind` 到 `~/.claude`（带上里面的历史档案绑定）；`~/.claude` 不存在时先建一个空目录。容器的全局视图里 `~/.claude` 原样保留。共用项的链接本来指向 `~/.claude`，遮住后会指回自己，所以先在 `shared` 上挂一个 tmpfs，把真正的默认配置目录 bind mount 到 `shared/claude`。默认账号、配置目录在 `~/.claude` 里面或外面包着它、`~/.claude` 是符号链接或不是目录、claude 装在 `~/.claude` 里（`internal/client/homecfg.go`），或者账号目录顶层有指向 `~/.claude` 的链接时，不遮；任何一步失败只记日志，会话照常开始。
 - RCB 浏览器配置的 Claude 账号（`rcb-*`，见 [docs/usage.md](usage.md#rcb)）只能在该配置的节点里使用，容器里的脚本会拒绝在节点之外使用它。
 
 ## 服务器布局

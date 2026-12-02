@@ -4,6 +4,28 @@
 
 0.6.0 及更早的条目是 2026-11-25 根据 git 标签和提交说明补写的；那时的命令名是旧名字，按原样写出。
 
+## 未发布
+
+### 新增
+
+- `remote-cc doctor`：显示 Claude Code、用户级配置、命令、hooks、statusLine 分别在哪里，并检查账号的 `settings.json` 和项目的 `.claude/settings*.json`，statusLine 或 hooks 的命令写了容器里的路径（电脑上没有）或 `$CLAUDE_CONFIG_DIR` 时给出警告。见 [docs/usage.md](docs/usage.md#在哪里执行)。
+- 环境变量 `RCC_PROMPT=0`，和 `--no-prompt` 一样不追加说明。
+
+### 变更
+
+- 追加给 Claude 的说明多了几点：hooks、statusLine 和 `!` 命令也在电脑上执行，脚本路径必须是电脑上的路径；用户级配置（`settings.json`、`CLAUDE.md`、skills 等）在容器里账号的配置目录，电脑上的 `~/.claude` 不读取。以前 Claude 会把全局规则写到电脑上的 `~/.claude` 或容器的 `~/.claude`，都不生效，statusLine 也会配成容器里的脚本。
+- 用命名账号或这台电脑自己的账号时，会话里容器的 `~/.claude` 就是账号的配置目录（只在这个会话的挂载命名空间里；容器里真正的 `~/.claude` 原样保留）。在会话里写进 `~/.claude` 的设置、skills 因此会生效。
+- 账号目录里共用项的链接改为经过 `~/.local/share/rcc/shared/claude`，会话开始时自动改过来。
+- `--` 后第一个参数是提示词而不是 claude 的子命令时（例如 `-- "修一下构建"`），以前不追加说明，现在追加。
+
+### 移除
+
+无
+
+### 升级步骤
+
+- 使用者的电脑 `remote-cc update` 即可，服务器不用更新。
+
 ## 0.8.4（2026-11-27）
 
 ### 新增

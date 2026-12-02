@@ -41,7 +41,7 @@ const (
 // in the code and documented.
 var userVars = []string{
 	"RCC_VERSION", "RCC_INSTALL_DIR", "RCC_NAME", "RCC_REPO", // install.sh, install.ps1
-	"RCC_ACCOUNT", "RCC_SHELL", "RCC_RCB_TOKEN", "RCC_EGRESS_TOKEN", // the CLI
+	"RCC_ACCOUNT", "RCC_SHELL", "RCC_PROMPT", "RCC_RCB_TOKEN", "RCC_EGRESS_TOKEN", // the CLI
 	"RCC_EGRESS_MAX_NODES", "RCC_EGRESS_MAX_NODES_PER_USER", // the egress host's .env
 }
 
