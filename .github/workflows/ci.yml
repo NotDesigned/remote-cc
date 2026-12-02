@@ -55,7 +55,7 @@ jobs:
       - name: shellcheck
         run: |
           shellcheck --version
-          shellcheck -s sh internal/scripts/*/*.sh install.sh scripts/build.sh test/integration.sh \
+          shellcheck -s sh internal/scripts/*/*.sh internal/session/mount.sh install.sh scripts/build.sh test/integration.sh \
             deploy/entrypoint.sh deploy/rcc-enroll deploy/rcc-gateway-cmd deploy/rcc-gateway-sync deploy/rcc-self-invite
 
   integration:

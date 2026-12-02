@@ -37,6 +37,29 @@ func runSession(in *invocation) int {
 	return code(client.Run(c))
 }
 
+// runDoctor: rcc doctor [--account NAME | --rcb PROFILE] HOST [DIR].
+func runDoctor(in *invocation) int {
+	c := client.Config{Account: in.s("--account"), ClaudePath: in.s("--claude"), Dir: "."}
+	sel, pos := in.s("--rcb"), in.pos
+	if len(pos) == 0 {
+		var host string
+		var err error
+		if sel, host, err = rcbDefaults(sel); err != nil {
+			return usageError(in.cmd, err)
+		}
+		pos = []string{host}
+	}
+	if err := withRCB(&c, sel); err != nil {
+		return fail(err)
+	}
+	c.Target = in.target
+	c.Target.Dest = pos[0]
+	if len(pos) == 2 {
+		c.Dir = pos[1]
+	}
+	return code(client.Doctor(c, os.Stdout))
+}
+
 // runAccount is an account command: client.Account's action login, logout,
 // status, setup-token, token or accounts.
 func runAccount(action string) func(*invocation) int {

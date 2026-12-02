@@ -231,6 +231,11 @@ With no HOST, the profile and server set for this directory (rcb use) apply.
 			flags: []string{"--claude", "--profile", "--account", "--rcb", "--no-prompt", "--no-is-sandbox", "--remote-git"},
 			nargs: [2]int{0, 2}, run: runSession},
 
+		{name: "doctor", args: "[--account NAME | --rcb PROFILE] HOST [DIR]", group: gSession, ssh: true,
+			summary: "where a session's parts run; hook and statusLine commands that name server paths",
+			help: hostHelp + rcbHost + "\nDIR (default .): the project whose .claude/settings*.json are checked too.\n" +
+				"--claude PATH: claude in the container.\n" + sshHelp,
+			flags: []string{"--account", "--claude", "--rcb"}, nargs: [2]int{0, 2}, run: runDoctor},
 		{name: "host list", group: gLocal, summary: "the HOSTs on this computer (server setup and device join add them)",
 			help: hostHelp, nargs: [2]int{0, 0}, run: runHostList},
 		account("login", acctArgs, "sign in to Claude, for one account"),
