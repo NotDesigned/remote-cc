@@ -2,15 +2,30 @@
 # Claude accounts on the server: each named account is its own config dir
 # (ACCT_DIR, used as CLAUDE_CONFIG_DIR); empty ACCT_DIR = the default config.
 
+# shared_dir holds "claude", a symlink to the default config dir (DEFCFG).
+# The shared items link through it rather than straight to DEFCFG: a
+# session's mount namespace may cover ~/.claude (DEFCFG) with the account's
+# dir, and there a link to ~/.claude/<item> would point at itself. That
+# namespace mounts the real DEFCFG at shared_dir/claude (session/mount.sh).
+shared_dir() { printf '%s\n' "$HOME/.local/share/rcc/shared"; }
+
 # account_prep: create ACCT_DIR and link the user's shared preferences from
-# the default config dir (DEFCFG). Existing entries are never replaced, so
-# turning a link into a file un-shares that item.
+# DEFCFG. Existing entries are never replaced, so turning a link into a file
+# un-shares that item; links straight to DEFCFG (from older versions) are
+# moved to the shared_dir route.
 account_prep() {
   [ -n "$ACCT_DIR" ] || return 0
   ( umask 077; mkdir -p "$ACCT_DIR" )
+  sd=$(shared_dir)
+  if [ "$(readlink "$sd/claude" 2>/dev/null)" != "$DEFCFG" ]; then
+    mkdir -p "$sd"
+    if [ -L "$sd/claude" ] || [ ! -e "$sd/claude" ]; then ln -sfn "$DEFCFG" "$sd/claude"; fi
+  fi
   for f in settings.json CLAUDE.md keybindings.json skills agents commands plugins output-styles; do
-    if [ ! -e "$ACCT_DIR/$f" ] && [ ! -L "$ACCT_DIR/$f" ] && [ -e "$DEFCFG/$f" ]; then
-      ln -s "$DEFCFG/$f" "$ACCT_DIR/$f"
+    if [ -L "$ACCT_DIR/$f" ] && [ "$(readlink "$ACCT_DIR/$f")" = "$DEFCFG/$f" ]; then
+      ln -sfn "$sd/claude/$f" "$ACCT_DIR/$f"
+    elif [ ! -e "$ACCT_DIR/$f" ] && [ ! -L "$ACCT_DIR/$f" ] && [ -e "$DEFCFG/$f" ]; then
+      ln -s "$sd/claude/$f" "$ACCT_DIR/$f"
     fi
   done
 }

@@ -4,6 +4,7 @@ package session
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,20 +31,12 @@ import (
 const daemonChildEnv = "RCC_DAEMON_CHILD"
 
 // mountScript runs in a private mount namespace (unshare -m): it binds the
-// history profile ($3) over the account's projects/ and history.jsonl ($4),
-// then becomes sshfs on stdio, mounting the project directory $1 with
-// options $2.
-const mountScript = `set -e
-mkdir -p "$1"
-if [ -n "$3" ]; then
-  umask 077
-  mkdir -p "$3/projects" "$4/projects"
-  [ -e "$3/history.jsonl" ] || : > "$3/history.jsonl"
-  [ -e "$4/history.jsonl" ] || : > "$4/history.jsonl"
-  mount --bind "$3/projects" "$4/projects"
-  mount --bind "$3/history.jsonl" "$4/history.jsonl"
-fi
-exec sshfs -f -o "$2" ":$1" "$1"`
+// history profile over the account's projects/ and history.jsonl, shows the
+// account's config dir at ~/.claude, then becomes sshfs on stdio, mounting
+// the project directory (see mount.sh for its arguments).
+//
+//go:embed mount.sh
+var mountScript string
 
 // sshfs' directory cache matters for speed: a listing brings every entry's
 // attributes in one round trip, and without it each file costs its own round
@@ -54,11 +47,14 @@ const sshfsOptions = "slave,dir_cache=yes,dcache_timeout=5,attr_timeout=1,entry_
 
 // DaemonConfig describes one session on the server.
 type DaemonConfig struct {
-	Run   string // the session's directory: sockets, token, launch.sh
-	Root  string // project directory to mount ("" = no mount, for tests)
-	Prof  string // history profile directory, "" = the account's own
-	Cfg   string // the account's config directory (CLAUDE_CONFIG_DIR)
-	Grace time.Duration
+	Run     string // the session's directory: sockets, token, launch.sh
+	Root    string // project directory to mount ("" = no mount, for tests)
+	Prof    string // history profile directory, "" = the account's own
+	Cfg     string // the account's config directory (CLAUDE_CONFIG_DIR)
+	HomeCfg string // the ~/.claude to cover with Cfg, "" = leave it (mount.sh)
+	DefCfg  string // the default config dir (mount.sh)
+	Shared  string // lib/account.sh's shared_dir (mount.sh)
+	Grace   time.Duration
 	// Launch is the command started in the pseudo-terminal once the mount
 	// is up; default: sh RUN/launch.sh.
 	Launch []string
@@ -67,7 +63,7 @@ type DaemonConfig struct {
 
 // Daemon is `rcc-shim __rcc-daemon RUN`. It returns once the daemon listens
 // (the daemon itself runs on, detached), with RUN's parameters from the
-// environment: R, PROF, CFG.
+// environment: R, PROF, CFG, HOMECFG, DEFCFG, SHARED.
 func Daemon(args []string) int {
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, "usage: rcc-shim __rcc-daemon RUN")
@@ -77,7 +73,8 @@ func Daemon(args []string) int {
 	if os.Getenv(daemonChildEnv) == "" {
 		return spawnDaemon(run)
 	}
-	cfg := DaemonConfig{Run: run, Root: os.Getenv("R"), Prof: os.Getenv("PROF"), Cfg: os.Getenv("CFG"), Grace: DefaultGrace,
+	cfg := DaemonConfig{Run: run, Root: os.Getenv("R"), Prof: os.Getenv("PROF"), Cfg: os.Getenv("CFG"),
+		HomeCfg: os.Getenv("HOMECFG"), DefCfg: os.Getenv("DEFCFG"), Shared: os.Getenv("SHARED"), Grace: DefaultGrace,
 		Log: log.New(os.Stderr, "", log.LstdFlags)}
 	ready := os.NewFile(3, "ready")
 	d, err := newDaemon(cfg)
@@ -370,7 +367,8 @@ func (d *daemon) files(st *yamux.Stream) {
 		return
 	}
 	opts := fmt.Sprintf("%s,uid=%d,gid=%d", sshfsOptions, os.Getuid(), os.Getgid())
-	cmd := exec.Command("unshare", "-m", "--propagation", "private", "sh", "-c", mountScript, "sh", d.cfg.Root, opts, d.cfg.Prof, d.cfg.Cfg)
+	cmd := exec.Command("unshare", "-m", "--propagation", "private", "sh", "-c", mountScript, "sh",
+		d.cfg.Root, opts, d.cfg.Prof, d.cfg.Cfg, d.cfg.HomeCfg, d.cfg.DefCfg, d.cfg.Shared)
 	var errBuf limitedBuffer
 	cmd.Stderr = io.MultiWriter(&errBuf, d.cfg.Log.Writer())
 	inR, inW, err1 := os.Pipe()

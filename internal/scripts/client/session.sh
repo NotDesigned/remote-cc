@@ -60,6 +60,7 @@ while [ ! -e "$(dirname "$first")" ]; do first=$(dirname "$first"); done
 [ -e "$R" ] || printf '%s\n' "$first" > "$RUN/created"
 printf %s "$LAUNCH_B64" | base64 -d > "$RUN/launch.sh"
 
-R="$R" PROF="$PROF" CFG="$CFG" "$shim" __rcc-daemon "$RUN" 9>&-
+R="$R" PROF="$PROF" CFG="$CFG" HOMECFG="${HOMECFG:-}" DEFCFG="${DEFCFG:-}" SHARED="$(shared_dir)" \
+  "$shim" __rcc-daemon "$RUN" 9>&-
 exec 9>&-   # the daemon runs (and counts as a session): release the lock
 exec "$shim" __rcc-dial "$RUN/session.sock"
