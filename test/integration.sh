@@ -211,11 +211,12 @@ printf 'FROM %s\nRUN echo v2 > /etc/rcc-image-mark\n' "$IMAGE" | sudo docker bui
 cat > /tmp/fake-long <<'EOF'
 #!/bin/sh
 # N seconds of work through the mount and the command channel, noting the
-# image it runs on.
+# image it runs on. N is the last argument (remote-cc puts its prompt first).
 set -e
+for n; do :; done
 rm -f ticks.txt cmds.txt
 i=0
-while [ $i -lt "$1" ]; do
+while [ $i -lt "$n" ]; do
   i=$((i+1))
   echo "$i $(cat /etc/rcc-image-mark 2>/dev/null || echo v1)" >> ticks.txt
   if [ $((i % 5)) = 0 ]; then "$CLAUDE_CODE_SHELL_PREFIX" "echo $i >> cmds.txt"; fi
