@@ -41,6 +41,14 @@ type Target struct {
 	Verbose bool
 }
 
+// sshBin is the ssh binary to run.
+func (t Target) sshBin() string {
+	if t.SSH == "" {
+		return "ssh"
+	}
+	return t.SSH
+}
+
 // Conn is a (possibly multiplexed) series of ssh invocations to one Target.
 type Conn struct {
 	T   Target
@@ -52,9 +60,7 @@ type Conn struct {
 
 // Open prepares a Conn. Close it to end the multiplexed master connection.
 func Open(t Target) (*Conn, error) {
-	if t.SSH == "" {
-		t.SSH = "ssh"
-	}
+	t.SSH = t.sshBin()
 	tmp, err := os.MkdirTemp("", "rcc-")
 	if err != nil {
 		return nil, err
@@ -88,8 +94,7 @@ func controlPath(t Target) (p string, up bool) {
 	}
 	os.Chmod(dir, 0o700)
 	if _, err := os.Stat(p); err == nil {
-		args := append(append([]string{}, t.Args...), "-o", "ControlPath="+p, "-O", "check", t.Dest)
-		if exec.Command(t.SSH, args...).Run() != nil {
+		if controlCmd(context.Background(), t, p, "check").Run() != nil {
 			os.Remove(p)
 		} else {
 			up = true
@@ -107,9 +112,6 @@ func StopMaster(t Target) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	if t.SSH == "" {
-		t.SSH = "ssh"
-	}
 	p := controlPathName(t)
 	if p == "" {
 		return
@@ -117,19 +119,26 @@ func StopMaster(t Target) {
 	if _, err := os.Stat(p); err != nil {
 		return
 	}
-	args := append(append([]string{}, t.Args...), "-o", "ControlPath="+p, "-O", "exit", t.Dest)
-	exec.Command(t.SSH, args...).Run()
+	controlCmd(context.Background(), t, p, "exit").Run()
 	os.Remove(p)
 }
 
+// controlCmd asks the shared connection whose socket is path to do op (ssh
+// -O: check, exit, stop).
+func controlCmd(ctx context.Context, t Target, path, op string) *exec.Cmd {
+	args := append(append([]string{}, t.Args...), "-o", "ControlPath="+path, "-O", op, t.Dest)
+	return exec.CommandContext(ctx, t.sshBin(), args...)
+}
+
 // controlPathName is where t's shared connection's socket goes ("" if no
-// usable path).
+// usable path). The name hashes the ssh binary with its default applied, so
+// that StopMaster finds the socket of a Conn opened with the same Target.
 func controlPathName(t Target) string {
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(strings.Join(append([]string{t.SSH, t.Dest}, t.Args...), "\x00")))
+	sum := sha256.Sum256([]byte(strings.Join(append([]string{t.sshBin(), t.Dest}, t.Args...), "\x00")))
 	p := filepath.Join(dir, "rcc", "cm", hex.EncodeToString(sum[:8]))
 	if len(p) > 100 { // unix socket paths are limited to 104-108 bytes
 		return ""
@@ -394,28 +403,20 @@ func (p *Pipe) Close() error {
 // session's connection has been lost, the shared one is most likely dead
 // too, and new ssh calls through it would hang until ssh notices (about
 // 50s); without it they connect afresh (and become the new shared one).
-func (c *Conn) DropMaster() {
-	if c.ctl == "" {
-		return
-	}
-	if _, err := os.Stat(c.ctl); err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	args := append(append([]string{}, c.T.Args...), "-o", "ControlPath="+c.ctl, "-O", "exit", c.T.Dest)
-	exec.CommandContext(ctx, c.T.SSH, args...).Run()
-	// Whatever became of it, new ssh calls make a new one.
-	os.Remove(c.ctl)
-	c.masterUp = false
-}
+func (c *Conn) DropMaster() { c.endMaster("exit") }
 
 // RetireMaster keeps this Conn's shared ssh connection, if one is up, from
 // carrying new ssh calls, without ending those it carries: after a while
 // of silence it may be dead, or only stalled by a lossy link. New ssh calls
 // connect afresh (and become the new shared one); the old one ends once its
-// last session does.
-func (c *Conn) RetireMaster() {
+// last session does. The master answers this locally; it removes its
+// socket.
+func (c *Conn) RetireMaster() { c.endMaster("stop") }
+
+// endMaster sends op (exit: end the shared connection and the sessions
+// riding it; stop: accept no new ones) to this Conn's shared connection, if
+// one is up. Whatever became of it, new ssh calls make a new one.
+func (c *Conn) endMaster(op string) {
 	if c.ctl == "" {
 		return
 	}
@@ -424,9 +425,7 @@ func (c *Conn) RetireMaster() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	// The master answers this locally; it removes its socket.
-	args := append(append([]string{}, c.T.Args...), "-o", "ControlPath="+c.ctl, "-O", "stop", c.T.Dest)
-	exec.CommandContext(ctx, c.T.SSH, args...).Run()
+	controlCmd(ctx, c.T, c.ctl, op).Run()
 	os.Remove(c.ctl)
 	c.masterUp = false
 }
@@ -583,11 +582,7 @@ func ParseFacts(out []byte) map[string]string {
 
 // Hostname asks ssh which host name a destination really uses.
 func Hostname(t Target) string {
-	ssh := t.SSH
-	if ssh == "" {
-		ssh = "ssh"
-	}
-	out, err := exec.Command(ssh, append(append([]string{}, t.Args...), "-G", t.Dest)...).Output()
+	out, err := exec.Command(t.sshBin(), append(append([]string{}, t.Args...), "-G", t.Dest)...).Output()
 	if err == nil {
 		for _, l := range strings.Split(string(out), "\n") {
 			if v, ok := strings.CutPrefix(l, "hostname "); ok {
