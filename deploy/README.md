@@ -59,7 +59,7 @@ remote-cc server user remove --purge root@<服务器> <用户名>  # 连数据�
 
 - 对方收到邀请码后执行 `remote-cc device join <邀请码>`，一条命令完成密钥、ssh 配置和主机指纹。之后他可以自己给其他电脑发邀请码，见 [docs/usage.md](../docs/usage.md#设备)。
 - 已经有对方的公钥时，`server user add --key <公钥文件>` 直接授权，不发邀请码。
-- 邀请码的有效期默认 7 天（`internal/server/server.go`），至少 1 小时。
+- 邀请码的有效期默认 7 天（`internal/server/users.go`），至少 1 小时。
 - 移除时数据默认保留，之后用同一个名字 `server user add` 会接着用这份数据。
 
 ## 更新
