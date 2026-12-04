@@ -146,7 +146,7 @@ remote-cc server egress --rcb https://browser.example.com root@<服务器>  # �
 - **批准**：出口主机只能由 RCB 的管理员批准，见 [RCB：批准出口主机](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/admin.md#egress-hosts)。批准后主机令牌保存在 `<安装目录>/egress/token`（0600），经 stdin 传入，不出现在命令行里。已经有一个主机令牌时，可以放进环境变量 `RCC_EGRESS_TOKEN` 再执行 `server egress`，跳过批准。令牌种类和撤销见 [RCB：令牌种类和权限](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#tokens)。
 - **重新批准、换 RCB 地址**：再次运行 `server egress`。它重新请求批准，换上新的主机令牌并重建出口主机，旧令牌在 RCB 里断开。它还会给还没挂上 socket 的容器补上挂载；有会话在进行的容器像 `server update` 一样等会话结束后自动补上。
 - **更新**：`server update` 同时更新出口主机，保留它的令牌、RCB 地址和节点上限，只有镜像或 compose 文件变化时才重建，并输出 `egress host updated`。重建会让所有 `--rcb` 会话断网，所以有 `--rcb` 会话时推迟到它们结束（见上文「更新」），除非加 `--force`。
-- **节点上限**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间。整台主机最多 64 个，每个服务器用户最多 8 个（`deploy/compose.egress.yml`，`cmd/rcc-egress/main.go`）。服务器用户超出时停止他最久没用的那个，整台主机超出时拒绝新的。要调整，在 `<安装目录>/egress/.env` 里加 `RCC_EGRESS_MAX_NODES=…` 和 `RCC_EGRESS_MAX_NODES_PER_USER=…`，再在该目录执行 `docker compose up -d`（会断开正在用节点的会话）；之后的 `server egress`、`server update` 都会保留这两行。
+- **节点上限**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间。整台主机最多 64 个，每个服务器用户最多 8 个（`deploy/compose.egress.yml`，`internal/egress/daemon.go`）。服务器用户超出时停止他最久没用的那个，整台主机超出时拒绝新的。要调整，在 `<安装目录>/egress/.env` 里加 `RCC_EGRESS_MAX_NODES=…` 和 `RCC_EGRESS_MAX_NODES_PER_USER=…`，再在该目录执行 `docker compose up -d`（会断开正在用节点的会话）；之后的 `server egress`、`server update` 都会保留这两行。
 - **信任**：出口主机，也就是这台服务器的部署者，能拿到在这里运行过会话的 RCB 用户的节点配置和凭据；`rcb-*` Claude 账号的凭据也保存在服务器用户的容器里。只在使用者信任的服务器上部署出口主机。
 
 ## 排查

@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"remote-cc/internal/egress"
 )
@@ -44,11 +43,10 @@ func main() {
 	flag.StringVar(&o.UsersDir, "users", env("RCC_EGRESS_USERS", "/run/rcc-egress/users"), "per-user socket directories")
 	flag.StringVar(&o.Mihomo, "mihomo", env("RCC_EGRESS_MIHOMO", "/usr/local/bin/mihomo"), "Mihomo binary")
 	flag.StringVar(&o.BootstrapDNS, "bootstrap-dns", env("RCC_EGRESS_BOOTSTRAP_DNS", ""), "resolver for node hostnames")
-	every := flag.Duration("refresh", 5*time.Minute, "how often running nodes are re-checked")
-	flag.IntVar(&o.MaxRuntimes, "max-nodes", envInt("RCC_EGRESS_MAX_NODES", 64), "node namespaces (each with a Mihomo) run at once")
-	flag.IntVar(&o.MaxPerUser, "max-nodes-per-user", envInt("RCC_EGRESS_MAX_NODES_PER_USER", 8), "of them per remote-cc user; the least recently used makes room")
+	flag.DurationVar(&o.RefreshEvery, "refresh", egress.DefaultRefresh, "how often running nodes are re-checked")
+	flag.IntVar(&o.MaxRuntimes, "max-nodes", envInt("RCC_EGRESS_MAX_NODES", egress.DefaultMaxRuntimes), "node namespaces (each with a Mihomo) run at once")
+	flag.IntVar(&o.MaxPerUser, "max-nodes-per-user", envInt("RCC_EGRESS_MAX_NODES_PER_USER", egress.DefaultMaxPerUser), "of them per remote-cc user; the least recently used makes room")
 	flag.Parse()
-	o.RefreshEvery = *every
 	log.SetPrefix("rcc-egress: ")
 	if o.RCBURL != "" {
 		b, err := os.ReadFile(tokenFile)
