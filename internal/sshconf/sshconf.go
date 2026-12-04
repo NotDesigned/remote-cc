@@ -228,7 +228,7 @@ Host %[1]s
 	if err := upsertBlock(filepath.Join(d, "config"), s.Alias, block); err != nil {
 		return err
 	}
-	stopMasters(s.Alias)
+	StopMasters(s.Alias)
 	return ensureInclude(filepath.Join(sshDir, "config"))
 }
 
@@ -439,16 +439,16 @@ func Forget(host string, port int) ([]string, error) {
 		if err := forgetHostKeys(filepath.Join(sshDir, "known_hosts"), s.containerKnownName(), s.gwKnownName()); err != nil {
 			return gone, err
 		}
-		stopMasters(s.Alias)
+		StopMasters(s.Alias)
 		gone = append(gone, s.Alias)
 	}
 	return gone, nil
 }
 
-// stopMasters ends shared ssh connections (see internal/remote) to alias
+// StopMasters ends shared ssh connections (see internal/remote) to alias
 // and its gateway: one made before the alias was re-configured or a key
 // removed would go on using the old settings and the old authentication.
-func stopMasters(alias string) {
+func StopMasters(alias string) {
 	remote.StopMaster(remote.Target{Dest: alias})
 	remote.StopMaster(remote.Target{Dest: alias + "-gw"})
 }
