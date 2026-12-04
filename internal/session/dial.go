@@ -3,15 +3,15 @@ package session
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"strings"
 	"time"
 )
 
-// endedMessage is what __rcc-dial says when the session is gone; the client
-// stops reconnecting when it hears it.
+// endedMessage is what __rcc-dial (and dial.sh, in the same words) says
+// when the session is gone; the client stops reconnecting when it hears it.
+// Deployed clients match this text: do not reword it.
 const endedMessage = "the session on the server has ended"
 
 // ErrEnded: the daemon is gone (Claude Code exited, or the grace period ran
@@ -57,5 +57,3 @@ func helloError(msg string) error {
 	}
 	return errors.New(msg)
 }
-
-var _ io.ReadWriteCloser = stdio{}

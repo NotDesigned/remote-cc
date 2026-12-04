@@ -76,6 +76,9 @@ const DefaultGrace = 10 * time.Minute
 
 const helloPrefix = "rcc-session 1 "
 
+// hello is the line rcc starts each connection to the daemon with.
+func hello(token string) string { return helloPrefix + token + "\n" }
+
 func muxConfig() *yamux.Config {
 	c := yamux.DefaultConfig()
 	// The resumable stream underneath never fails while the network is
@@ -131,7 +134,7 @@ func (w *wholeFrames) Write(p []byte) (int, error) {
 // read the hello line byte by byte, so what follows waits in the
 // connection for the daemon's resume handshake. A refusal fails the attach.
 func attachHello(link *resume.Conn, tr io.ReadWriteCloser, token string) (<-chan struct{}, error) {
-	if _, err := io.WriteString(tr, helloPrefix+token+"\n"); err != nil {
+	if _, err := io.WriteString(tr, hello(token)); err != nil {
 		tr.Close()
 		return nil, err
 	}
@@ -144,7 +147,7 @@ func attachHello(link *resume.Conn, tr io.ReadWriteCloser, token string) (<-chan
 func sayHello(tr io.ReadWriteCloser, token string, limit time.Duration) (io.ReadWriteCloser, error) {
 	h := &helloReply{ReadWriteCloser: tr}
 	t := time.AfterFunc(limit, func() { tr.Close() })
-	_, err := io.WriteString(tr, helloPrefix+token+"\n")
+	_, err := io.WriteString(tr, hello(token))
 	if err == nil {
 		err = h.answer()
 	}

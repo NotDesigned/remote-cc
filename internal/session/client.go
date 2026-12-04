@@ -67,6 +67,9 @@ type ClientConfig struct {
 // ErrQuiet: nothing was heard for a while (ClientConfig.QuietAfter).
 var ErrQuiet = errors.New("nothing heard for a while")
 
+// errLostWhileEnding: the connection was lost after a hangup was asked for.
+var errLostWhileEnding = errors.New("connection lost while ending the session")
+
 // DefaultQuietAfter is ClientConfig.QuietAfter's default: three pings
 // missed. A lossy link stalls TCP about this long now and then; whichever of
 // the old connection and a new one gets through first carries on.
@@ -423,7 +426,7 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 			case <-abort:
 				return gaveUp()
 			case <-hangup:
-				return nil, errors.New("connection lost while ending the session")
+				return nil, errLostWhileEnding
 			case <-netChanged:
 			case <-time.After(wait):
 			}
@@ -445,7 +448,7 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 		case <-abort: // the attempt goes on; Run's end closes link
 			return gaveUp()
 		case <-hangup:
-			return nil, errors.New("connection lost while ending the session")
+			return nil, errLostWhileEnding
 		}
 		if r.err == nil {
 			cfg.Logf("reconnected after %d attempt(s), %v", attempt+1, time.Since(start).Round(time.Millisecond))
@@ -453,7 +456,7 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 		}
 		cfg.Logf("reconnect attempt %d: %v", attempt+1, r.err)
 		if errors.Is(r.err, ErrEnded) {
-			status.final("the session on the server has ended")
+			status.final(endedMessage)
 			return nil, r.err
 		}
 		if time.Now().After(giveUp) {
