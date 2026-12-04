@@ -5,8 +5,9 @@
 // function that runs it. Dispatch, option parsing, per-command usage and the
 // help listing all come from that table, so a command is added (or changed)
 // in one place. The command files are grouped by audience: session.go (a
-// Claude Code session and its accounts), local.go (this machine: devices,
-// device, update), rcb.go (remote-claude-browser), server.go (admin).
+// Claude Code session, doctor and the account commands), local.go (this
+// machine: host list, device …, version, update, serve, shim), rcb.go
+// (remote-claude-browser), server.go (admin).
 package cli
 
 import (
