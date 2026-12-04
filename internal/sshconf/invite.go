@@ -33,12 +33,14 @@ type Invite struct {
 
 const invitePrefix = "rcc1."
 
-func (iv *Invite) Encode() string {
+// encode is the invite as device join takes it: "rcc1." and base64url JSON.
+func (iv *Invite) encode() string {
 	b, _ := json.Marshal(iv)
 	return invitePrefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
-func DecodeInvite(s string) (*Invite, error) {
+// decodeInvite reads an invite and checks every field (see check).
+func decodeInvite(s string) (*Invite, error) {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, invitePrefix) {
 		return nil, errors.New("not a remote-cc invite (it should start with rcc1.)")
@@ -54,7 +56,7 @@ func DecodeInvite(s string) (*Invite, error) {
 	if iv.Port == 0 {
 		iv.Port = 2222
 	}
-	if err := iv.Check(); err != nil {
+	if err := iv.check(); err != nil {
 		return nil, fmt.Errorf("damaged or forged invite: %w", err)
 	}
 	return &iv, nil
@@ -63,7 +65,7 @@ func DecodeInvite(s string) (*Invite, error) {
 // Join enrolls this machine with an invite: its own key, pinned host keys,
 // the alias entries, and a final check.
 func Join(text, alias string) (Server, error) {
-	iv, err := DecodeInvite(text)
+	iv, err := decodeInvite(text)
 	if err != nil {
 		return Server{}, err
 	}
@@ -146,12 +148,12 @@ Host target
 // PrintInvite checks an invite (as device join will) and shows it (stdout)
 // with instructions (stderr).
 func PrintInvite(iv Invite, who, prog string) error {
-	if err := iv.Check(); err != nil {
+	if err := iv.check(); err != nil {
 		return fmt.Errorf("the server's answer makes no usable invite: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "\nOne-time invite for %s on %s (valid until %s server time). Send it privately:\n"+
 		"whoever holds it can add one device for %s until it is used or expires.\n\n", who, iv.Host, iv.Expires, iv.User)
-	fmt.Println(iv.Encode())
+	fmt.Println(iv.encode())
 	fmt.Fprintf(os.Stderr, "\nOn the new machine (after installing remote-cc):\n  %s device join <invite>\n", prog)
 	return nil
 }

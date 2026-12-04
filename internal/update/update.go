@@ -18,8 +18,9 @@ import (
 	"time"
 )
 
-// Repo can be overridden with $RCC_REPO (owner/name) for forks.
-func Repo() string {
+// repoName is the GitHub repository releases come from: NotDesigned/remote-cc,
+// or $RCC_REPO (owner/name) for a fork.
+func repoName() string {
 	if r := os.Getenv("RCC_REPO"); r != "" {
 		return r
 	}
@@ -47,7 +48,7 @@ func get(url string) (*http.Response, error) {
 
 // Latest returns the tag of the latest release.
 func Latest() (string, error) {
-	resp, err := get("https://api.github.com/repos/" + Repo() + "/releases/latest")
+	resp, err := get("https://api.github.com/repos/" + repoName() + "/releases/latest")
 	if err != nil {
 		return "", err
 	}
@@ -97,8 +98,8 @@ func parse(v string) ([3]int, bool) {
 	return out, true
 }
 
-// Asset is the release file name for this platform.
-func Asset() string {
+// assetName is the release file name for this platform.
+func assetName() string {
 	name := "rcc-" + runtime.GOOS + "-" + runtime.GOARCH
 	if runtime.GOOS == "windows" {
 		name += ".exe"
@@ -116,13 +117,13 @@ func Install(tag string) (string, error) {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return "", err
 	}
-	base := "https://github.com/" + Repo() + "/releases/download/" + tag + "/"
+	base := "https://github.com/" + repoName() + "/releases/download/" + tag + "/"
 
-	want, err := checksum(base+"SHA256SUMS", Asset())
+	want, err := checksum(base+"SHA256SUMS", assetName())
 	if err != nil {
 		return "", err
 	}
-	resp, err := get(base + Asset())
+	resp, err := get(base + assetName())
 	if err != nil {
 		return "", err
 	}
@@ -141,7 +142,7 @@ func Install(tag string) (string, error) {
 	}
 	tmp.Close()
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		return "", fmt.Errorf("checksum mismatch for %s: got %s, want %s", Asset(), got, want)
+		return "", fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName(), got, want)
 	}
 	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
 		return "", err

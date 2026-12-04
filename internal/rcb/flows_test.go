@@ -110,22 +110,6 @@ func TestRememberKeepsDamagedFileAndSerializes(t *testing.T) {
 	}
 }
 
-func TestServers(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	os.MkdirAll(filepath.Join(home, ".ssh", "remote-cc"), 0o700)
-	os.WriteFile(filepath.Join(home, ".ssh", "remote-cc", "config"), []byte(`# remote-cc:a begin
-Host a-cc-gw
-    HostName a.example
-Host a-cc
-    HostName rcc-owner
-Host b-cc
-`), 0o600)
-	if got := strings.Join(Servers(), ","); got != "a-cc,b-cc" {
-		t.Errorf("got %s", got)
-	}
-}
-
 func TestPollLogin(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

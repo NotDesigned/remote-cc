@@ -11,11 +11,11 @@ import (
 func TestMachineProfileStable(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	a, err := MachineProfile()
+	a, err := machineProfile()
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := MachineProfile()
+	b, _ := machineProfile()
 	if a != b || !validProfile(a) || !strings.Contains(a, "-") {
 		t.Fatalf("profile %q / %q", a, b)
 	}
@@ -32,7 +32,7 @@ func TestMachineProfileConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			got[i], _ = MachineProfile()
+			got[i], _ = machineProfile()
 		}()
 	}
 	wg.Wait()
@@ -44,11 +44,11 @@ func TestMachineProfileConcurrent(t *testing.T) {
 	dir, _ := os.UserConfigDir()
 	f := filepath.Join(dir, "rcc", "profile")
 	os.WriteFile(f, []byte("mine\n"), 0o600)
-	if p, _ := MachineProfile(); p != "mine" {
+	if p, _ := machineProfile(); p != "mine" {
 		t.Fatalf("existing profile replaced: %q", p)
 	}
 	os.WriteFile(f, []byte("../bad\n"), 0o600) // damaged: a new one
-	if p, _ := MachineProfile(); p == "../bad" || !validProfile(p) {
+	if p, _ := machineProfile(); p == "../bad" || !validProfile(p) {
 		t.Fatalf("damaged profile kept: %q", p)
 	}
 }

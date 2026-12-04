@@ -15,7 +15,7 @@ import (
 func TestResolveAccountDefaultsToMachine(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	machine, err := MachineProfile()
+	machine, err := machineProfile()
 	if err != nil {
 		t.Fatal(err)
 	}

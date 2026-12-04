@@ -185,11 +185,11 @@ func Configure(s Server, gwKey, containerKey string) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	gwKey, err := HostKey(gwKey)
+	gwKey, err := checkHostKey(gwKey)
 	if err != nil {
 		return fmt.Errorf("the gateway's host key: %w", err)
 	}
-	containerKey, err = HostKey(containerKey)
+	containerKey, err = checkHostKey(containerKey)
 	if err != nil {
 		return fmt.Errorf("the container's host key: %w", err)
 	}

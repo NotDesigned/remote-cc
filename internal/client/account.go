@@ -69,7 +69,7 @@ func (s *session) resolveAccount() error {
 		s.conn.Logf("account: default (%s)", s.cfg0)
 		return nil
 	case "":
-		p, err := MachineProfile()
+		p, err := machineProfile()
 		if err != nil {
 			return err
 		}

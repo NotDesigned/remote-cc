@@ -16,7 +16,7 @@ func TestRememberForget(t *testing.T) {
 	remember(b)
 	remember(b2)
 	remember(a) // again: replaced, not duplicated
-	ks, err := KnownServers()
+	ks, err := loadKnown()
 	if err != nil || len(ks) != 3 {
 		t.Fatalf("%v %+v", err, ks)
 	}
@@ -29,7 +29,7 @@ func TestRememberForget(t *testing.T) {
 	if n, _ := Forget("ubuntu@b", ""); n != 1 {
 		t.Fatalf("forget the rest: %d", n)
 	}
-	if ks, _ := KnownServers(); len(ks) != 1 || ks[0].Dest != "root@a" {
+	if ks, _ := loadKnown(); len(ks) != 1 || ks[0].Dest != "root@a" {
 		t.Fatalf("%+v", ks)
 	}
 }

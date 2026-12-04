@@ -19,12 +19,12 @@ func validProfile(p string) bool {
 	return profileRe.MatchString(p) && p != "." && p != ".."
 }
 
-// MachineProfile returns this computer's default history profile (and
+// machineProfile returns this computer's default history profile (and
 // Claude account): "<hostname>-<8 hex>", generated once and stored in the
 // user config dir, so two computers never collide even if they share a
 // hostname. The first one is made under the file's lock: two sessions
 // starting at once on a new computer must not each pick their own.
-func MachineProfile() (string, error) {
+func machineProfile() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err

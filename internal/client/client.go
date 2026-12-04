@@ -239,7 +239,7 @@ func (s *session) check() error {
 	profile := s.cfg.Profile
 	if profile == "" {
 		var err error
-		if profile, err = MachineProfile(); err != nil {
+		if profile, err = machineProfile(); err != nil {
 			return err
 		}
 	}

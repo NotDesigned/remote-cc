@@ -11,6 +11,7 @@ import (
 
 	"remote-cc/internal/client"
 	"remote-cc/internal/rcb"
+	"remote-cc/internal/sshconf"
 )
 
 // runSession: rcc [options] HOST [DIR] [-- CLAUDE-ARGS...].
@@ -172,7 +173,7 @@ func rcbDefaults(sel string) (profile, host string, err error) {
 	if ok && u.Server != "" {
 		return sel, u.Server, nil
 	}
-	switch servers := rcb.Servers(); len(servers) {
+	switch servers := sshconf.Aliases(); len(servers) {
 	case 1:
 		return sel, servers[0], nil
 	case 0:

@@ -242,13 +242,13 @@ func readKeyFiles(files []string) ([]string, error) {
 // add a device. (invite counts whole hours, at least one.)
 const (
 	DefaultInviteTTL = 7 * 24 * time.Hour
-	MaxInviteTTL     = 30 * 24 * time.Hour
+	maxInviteTTL     = 30 * 24 * time.Hour
 )
 
 // UserInvite prints a one-time invite for an existing user.
 func UserInvite(c Config, name, alias string, ttl time.Duration) error {
-	if ttl > MaxInviteTTL {
-		return fmt.Errorf("--ttl %v is too long: an invite is valid for at most %v (720h); send a new one when it expires", ttl, MaxInviteTTL)
+	if ttl > maxInviteTTL {
+		return fmt.Errorf("--ttl %v is too long: an invite is valid for at most %v (720h); send a new one when it expires", ttl, maxInviteTTL)
 	}
 	conn, err := c.openUser(name)
 	if err != nil {
