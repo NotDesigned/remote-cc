@@ -128,6 +128,33 @@ func TestCommandTable(t *testing.T) {
 	}
 }
 
+// cliEnv is every RCC_* variable the CLI reads on the user's computer
+// (session, account, rcb, server and update commands). Kept here, not taken
+// from internal/docs: that package imports this one.
+var cliEnv = []string{"RCC_ACCOUNT", "RCC_PROMPT", "RCC_SHELL", "RCC_RCB_TOKEN", "RCC_EGRESS_TOKEN", "RCC_REPO"}
+
+// TestHelpNamesEnv: the help names each variable the CLI reads, and no other.
+func TestHelpNamesEnv(t *testing.T) {
+	read := map[string]bool{}
+	for _, v := range cliEnv {
+		read[v] = true
+	}
+	inHelp := map[string]bool{}
+	for _, c := range commands {
+		for _, v := range regexp.MustCompile(`\bRCC_[A-Z0-9_]*[A-Z0-9]\b`).FindAllString(c.help, -1) {
+			inHelp[v] = true
+			if !read[v] {
+				t.Errorf("%q: help names %s, which the CLI does not read", c.name, v)
+			}
+		}
+	}
+	for _, v := range cliEnv {
+		if !inHelp[v] {
+			t.Errorf("no command's help names %s", v)
+		}
+	}
+}
+
 func TestPinAccount(t *testing.T) {
 	t.Setenv("RCC_ACCOUNT", "work")
 	p := &rcb.Profile{ID: "p-1"}
