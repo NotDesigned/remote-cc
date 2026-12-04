@@ -44,17 +44,19 @@ func runRCBLogin(in *invocation) int {
 	return 0
 }
 
-// linkedProfiles is the profiles of the linked remote-claude-browser.
-func linkedProfiles() ([]rcb.Profile, error) {
+// linkedProfiles is the profiles of the linked remote-claude-browser, and
+// the link.
+func linkedProfiles() ([]rcb.Profile, rcb.Link, error) {
 	l, err := rcb.Load()
 	if err != nil {
-		return nil, err
+		return nil, l, err
 	}
-	return rcb.Profiles(l)
+	ps, err := rcb.Profiles(l)
+	return ps, l, err
 }
 
 func runRCBUse(in *invocation) int {
-	ps, err := linkedProfiles()
+	ps, _, err := linkedProfiles()
 	if err != nil {
 		return fail(err)
 	}
@@ -91,7 +93,7 @@ func runRCBUse(in *invocation) int {
 }
 
 func runRCBProfiles(*invocation) int {
-	ps, err := linkedProfiles()
+	ps, _, err := linkedProfiles()
 	if err != nil {
 		return fail(err)
 	}

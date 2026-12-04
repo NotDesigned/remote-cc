@@ -102,11 +102,7 @@ func rcbProfile(sel string) (*rcb.Profile, *rcb.Link, error) {
 	if sel == "" {
 		return nil, nil, nil
 	}
-	l, err := rcb.Load()
-	if err != nil {
-		return nil, nil, err
-	}
-	ps, err := rcb.Profiles(l)
+	ps, l, err := linkedProfiles()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -144,8 +140,7 @@ func pickProfile(ps []rcb.Profile) (rcb.Profile, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return rcb.Profile{}, errors.New("which profile? name one (see: rcb profiles)")
 	}
-	amb := &rcb.AmbiguousError{Candidates: ps}
-	for i, c := range amb.Candidates {
+	for i, c := range ps {
 		node := "no node"
 		if c.Node != nil {
 			node = c.Node.Name
@@ -155,11 +150,11 @@ func pickProfile(ps []rcb.Profile) (rcb.Profile, error) {
 	fmt.Fprint(os.Stderr, "which one? ")
 	var answer string
 	fmt.Scanln(&answer)
-	n, convErr := strconv.Atoi(strings.TrimSpace(answer))
-	if convErr != nil || n < 1 || n > len(amb.Candidates) {
+	n, err := strconv.Atoi(strings.TrimSpace(answer))
+	if err != nil || n < 1 || n > len(ps) {
 		return rcb.Profile{}, errors.New("no profile chosen")
 	}
-	return amb.Candidates[n-1], nil
+	return ps[n-1], nil
 }
 
 // rcbDefaults fills in what a command left out: the profile (and server)
