@@ -296,10 +296,7 @@ func printConfig(c Config, name, alias string, f map[string]string) {
 		alias = sshconf.DefaultAlias(host)
 	}
 	port, _ := strconv.Atoi(f["port"])
-	gwName := host
-	if port != 22 {
-		gwName = fmt.Sprintf("[%s]:%d", host, port)
-	}
+	gwName := sshconf.KnownHostName(host, port)
 	uk := fmt.Sprintf("rcc-%s@%s", name, host)
 	fmt.Printf(`
 Simplest for %[1]s: an invite (%[9]s server user invite %[10]s %[1]s), then "%[9]s device join <invite>".
@@ -498,10 +495,6 @@ func Remove(c Config, purge bool) error {
 	}
 	Forget(c.Dest, c.InstallDir)
 	host := c.publicHost()
-	name := host
-	if f["port"] != "" && f["port"] != "22" {
-		name = "[" + host + "]:" + f["port"]
-	}
 	// The HOSTs on this machine for this server: their config entries and
 	// pinned host keys (gateway and containers) would only mislead now.
 	port, _ := strconv.Atoi(f["port"])
@@ -515,9 +508,14 @@ func Remove(c Config, purge bool) error {
 	if err != nil {
 		return fmt.Errorf("server removed, but cleaning up this machine's ssh files failed: %w", err)
 	}
-	// Also a hashed entry ssh-keygen -H made of the gateway's name.
-	if exec.Command("ssh-keygen", "-R", name).Run() == nil {
-		fmt.Fprintf(os.Stderr, "rcc: removed %s from your known_hosts\n", name)
+	// Also a hashed entry ssh-keygen -H made of the gateway's name. Only
+	// for the port the server reported (or none: 22): taking 22 for one
+	// that does not parse would drop the Docker host's own key.
+	if f["port"] == "" || f["port"] == strconv.Itoa(port) {
+		name := sshconf.KnownHostName(host, port)
+		if exec.Command("ssh-keygen", "-R", name).Run() == nil {
+			fmt.Fprintf(os.Stderr, "rcc: removed %s from your known_hosts\n", name)
+		}
 	}
 	return nil
 }

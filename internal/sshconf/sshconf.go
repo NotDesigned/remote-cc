@@ -70,12 +70,16 @@ type Server struct {
 	Jump              string // ProxyJump for the gateway, if the port is not reachable directly
 }
 
-func (s Server) gwKnownName() string {
-	if s.Port == 22 {
-		return s.Host
+// KnownHostName is how ssh names host:port in known_hosts (and
+// HostKeyAlias): "[host]:port", or the bare host for port 22.
+func KnownHostName(host string, port int) string {
+	if port == 22 {
+		return host
 	}
-	return fmt.Sprintf("[%s]:%d", s.Host, s.Port)
+	return fmt.Sprintf("[%s]:%d", host, port)
 }
+
+func (s Server) gwKnownName() string { return KnownHostName(s.Host, s.Port) }
 
 func (s Server) containerKnownName() string { return fmt.Sprintf("rcc-%s@%s", s.User, s.Host) }
 

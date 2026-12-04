@@ -203,3 +203,15 @@ func TestFingerprint(t *testing.T) {
 		t.Fatalf("fingerprint %q", fp)
 	}
 }
+
+func TestKnownHostName(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		port int
+		want string
+	}{{"a.example.com", 22, "a.example.com"}, {"a.example.com", 2222, "[a.example.com]:2222"}, {"10.0.0.1", 2200, "[10.0.0.1]:2200"}} {
+		if got := KnownHostName(tc.host, tc.port); got != tc.want {
+			t.Errorf("%s:%d: %q, want %q", tc.host, tc.port, got, tc.want)
+		}
+	}
+}
