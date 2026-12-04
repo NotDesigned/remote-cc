@@ -136,7 +136,6 @@ type attachment struct {
 	lastSend time.Time
 	lastRecv time.Time
 	stopped  bool
-	err      error
 	done     chan struct{}
 	wg       sync.WaitGroup
 }
@@ -146,7 +145,7 @@ func (c *Conn) stop(a *attachment, err error) {
 	if a.stopped {
 		return
 	}
-	a.stopped, a.err = true, err
+	a.stopped = true
 	c.lastErr = err
 	a.tr.Close()
 	close(a.done)
@@ -158,7 +157,7 @@ func (c *Conn) stop(a *attachment, err error) {
 
 // Attach makes tr the transport, replacing (and closing) the current one.
 // It returns once both sides have resumed, with a channel that is closed when
-// this transport fails or is replaced. Err tells why.
+// this transport fails or is replaced. LastError tells why.
 func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 	c.mu.Lock()
 	if c.closed {
