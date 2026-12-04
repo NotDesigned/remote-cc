@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 )
@@ -84,11 +85,11 @@ type Conn struct {
 	mu   sync.Mutex
 	cond *sync.Cond
 
-	buf     []byte // written bytes [acked, written)
+	buf     fifo // written bytes [acked, written)
 	acked   uint64
 	written uint64
 
-	rbuf  []byte // received, not yet read
+	rbuf  fifo   // received, not yet read
 	recvd uint64 // total received
 
 	cur     *attachment
@@ -198,7 +199,7 @@ func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 		tr.Close()
 		return nil, fmt.Errorf("resume: peer has %d bytes, this side keeps [%d, %d]: not the same stream", peer, c.acked, c.written)
 	}
-	c.buf = c.buf[peer-c.acked:]
+	c.buf.drop(int(peer - c.acked))
 	c.acked = peer
 	now := c.now()
 	a := &attachment{tr: tr, sentTo: peer, ackSent: recvd, lastSend: now, lastRecv: now, done: make(chan struct{})}
@@ -220,7 +221,7 @@ func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64) (uint64, e
 	}
 	rres := make(chan res, 1)
 	go func() {
-		typ, p, err := readFrame(br)
+		typ, p, err := readFrame(br, nil)
 		if err == nil && (typ != fResume || len(p) != 8) {
 			err = fmt.Errorf("resume: expected a resume frame, got type %d", typ)
 		}
@@ -256,8 +257,12 @@ func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64) (uint64, e
 
 func (c *Conn) reader(a *attachment, br *bufio.Reader) {
 	defer a.wg.Done()
+	// Each frame is read into the last one's array: a frame is copied to
+	// rbuf or parsed before the next is read.
+	var frame []byte
 	for {
-		typ, p, err := readFrame(br)
+		typ, p, err := readFrame(br, frame)
+		frame = p
 		c.mu.Lock()
 		if err != nil {
 			c.stop(a, err)
@@ -275,7 +280,7 @@ func (c *Conn) reader(a *attachment, br *bufio.Reader) {
 			// other side's pings then wait unread behind this frame:
 			// that is no silence (see ticker).
 			a.holding = true
-			for len(c.rbuf) >= c.opt.MaxUnacked && !a.stopped && !c.closed {
+			for c.rbuf.len() >= c.opt.MaxUnacked && !a.stopped && !c.closed {
 				c.cond.Wait()
 			}
 			a.holding = false
@@ -287,12 +292,12 @@ func (c *Conn) reader(a *attachment, br *bufio.Reader) {
 			if c.recvd == a.ackSent {
 				a.ackDue = a.lastRecv.Add(ackDelay)
 			}
-			c.rbuf = append(c.rbuf, p...)
+			c.rbuf.append(p)
 			c.recvd += uint64(len(p))
 		case fAck:
 			if len(p) == 8 {
 				if n := binary.BigEndian.Uint64(p); n > c.acked && n <= c.written {
-					c.buf = c.buf[n-c.acked:]
+					c.buf.drop(int(n - c.acked))
 					c.acked = n
 				}
 			}
@@ -313,6 +318,10 @@ func (c *Conn) reader(a *attachment, br *bufio.Reader) {
 func (c *Conn) writer(a *attachment) {
 	defer a.wg.Done()
 	bw := bufio.NewWriterSize(a.tr, 64<<10)
+	// The data frame being sent, copied out of buf so that c.mu is not
+	// held while writing; its array is reused, as bw copies or writes it
+	// before writeFrame returns.
+	var chunk []byte
 	for {
 		c.mu.Lock()
 		var data []byte
@@ -327,8 +336,9 @@ func (c *Conn) writer(a *attachment) {
 			now := c.now()
 			if a.sentTo < c.written {
 				start := a.sentTo - c.acked
-				end := min(start+maxChunk, uint64(len(c.buf)))
-				data = append([]byte(nil), c.buf[start:end]...)
+				end := min(start+maxChunk, uint64(c.buf.len()))
+				chunk = append(chunk[:0], c.buf.bytes()[start:end]...)
+				data = chunk
 				a.sentTo += uint64(len(data))
 			}
 			// Acks ride along with data, else wait (see ackDelay).
@@ -465,17 +475,14 @@ func (c *Conn) LastError() error {
 func (c *Conn) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for len(c.rbuf) == 0 && !c.closed {
+	for c.rbuf.len() == 0 && !c.closed {
 		c.cond.Wait()
 	}
-	if len(c.rbuf) == 0 {
+	if c.rbuf.len() == 0 {
 		return 0, io.EOF
 	}
-	n := copy(p, c.rbuf)
-	c.rbuf = c.rbuf[n:]
-	if len(c.rbuf) == 0 {
-		c.rbuf = nil
-	}
+	n := copy(p, c.rbuf.bytes())
+	c.rbuf.drop(n)
 	c.cond.Broadcast()
 	return n, nil
 }
@@ -487,14 +494,14 @@ func (c *Conn) Write(p []byte) (int, error) {
 	defer c.mu.Unlock()
 	n := 0
 	for len(p) > 0 {
-		for !c.closed && len(c.buf) >= c.opt.MaxUnacked {
+		for !c.closed && c.buf.len() >= c.opt.MaxUnacked {
 			c.cond.Wait()
 		}
 		if c.closed {
 			return n, ErrClosed
 		}
-		k := min(c.opt.MaxUnacked-len(c.buf), len(p))
-		c.buf = append(c.buf, p[:k]...)
+		k := min(c.opt.MaxUnacked-c.buf.len(), len(p))
+		c.buf.append(p[:k])
 		c.written += uint64(k)
 		p, n = p[k:], n+k
 		c.cond.Broadcast()
@@ -562,7 +569,9 @@ func writeFrame(w io.Writer, typ byte, p []byte) error {
 	return nil
 }
 
-func readFrame(r io.Reader) (byte, []byte, error) {
+// readFrame reads a frame into buf's array if it is large enough (nil: a
+// new one).
+func readFrame(r io.Reader, buf []byte) (byte, []byte, error) {
 	var h [5]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return 0, nil, err
@@ -571,7 +580,7 @@ func readFrame(r io.Reader) (byte, []byte, error) {
 	if n > maxFrame {
 		return 0, nil, fmt.Errorf("resume: frame of %d bytes", n)
 	}
-	p := make([]byte, n)
+	p := slices.Grow(buf[:0], int(n))[:n]
 	if _, err := io.ReadFull(r, p); err != nil {
 		return 0, nil, err
 	}
