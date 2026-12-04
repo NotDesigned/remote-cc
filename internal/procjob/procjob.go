@@ -13,9 +13,6 @@
 // EOF, sends TERM then KILL to everything still registered, and exits.
 package procjob
 
-// GuardArg is the hidden subcommand that runs the Unix guard.
-const GuardArg = "__rcc_guard"
-
 // KillOnExit arranges for tracked (Unix) or all (Windows) child processes to
 // be terminated when this process exits. Safe to call more than once.
 func KillOnExit() error { return killOnExit() }

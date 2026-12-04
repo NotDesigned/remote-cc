@@ -348,10 +348,6 @@ func isNoun(w string) bool {
 
 // Main runs rcc with os.Args-style arguments and returns the exit code.
 func Main(args []string, version string) int {
-	if len(args) == 2 && args[1] == procjob.GuardArg {
-		procjob.RunGuard()
-		return 0
-	}
 	prog := strings.TrimSuffix(filepath.Base(args[0]), ".exe")
 	switch prog {
 	case "rcc-shim", "git", "rg": // a development build uploaded as the shim (bin/git, rg/rg too)
