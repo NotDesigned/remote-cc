@@ -3,14 +3,11 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"remote-cc/internal/remote"
 	"remote-cc/internal/server"
-	"remote-cc/internal/sshconf"
 )
 
 // serverConfig is the server a command names: the ssh target (its first
@@ -44,19 +41,7 @@ func admin(run func(in *invocation, c server.Config) error) func(*invocation) in
 
 var (
 	runSetupServer = admin(func(in *invocation, c server.Config) error {
-		var extra []string
-		for _, kf := range in.l("--key") {
-			b, err := os.ReadFile(kf)
-			if err != nil {
-				return err
-			}
-			for _, l := range strings.Split(string(b), "\n") {
-				if l = strings.TrimSpace(l); sshconf.Fingerprint(l) != "" {
-					extra = append(extra, l)
-				}
-			}
-		}
-		return server.Setup(c, in.s("--user"), in.s("--alias"), extra)
+		return server.Setup(c, in.s("--user"), in.s("--alias"), in.l("--key"))
 	})
 	runServerInit   = admin(func(_ *invocation, c server.Config) error { return server.Init(c) })
 	runServerEgress = admin(func(in *invocation, c server.Config) error {

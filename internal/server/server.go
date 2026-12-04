@@ -87,11 +87,16 @@ func (c *Config) addParams(user string, keys []string) string {
 // Setup installs (or refreshes) a server with the caller as its first user:
 // gateway, user, a key for that server on this machine, the ssh config entry
 // and pinned host keys — init + server user add + device join in one step.
-func Setup(c Config, user, alias string, extraKeys []string) error {
+// keyFiles (--key) authorize more keys for the user.
+func Setup(c Config, user, alias string, keyFiles []string) error {
 	if user == "" {
 		user = "owner"
 	}
 	if err := sshconf.ValidUser(user); err != nil {
+		return err
+	}
+	extraKeys, err := readKeyFiles(keyFiles)
+	if err != nil {
 		return err
 	}
 	conn, err := c.open()
@@ -170,17 +175,9 @@ func UserAdd(c Config, name string, keyFiles []string, alias string) error {
 	if err := sshconf.ValidUser(name); err != nil {
 		return err
 	}
-	var keys []string
-	for _, kf := range keyFiles {
-		b, err := os.ReadFile(kf)
-		if err != nil {
-			return err
-		}
-		for _, l := range strings.Split(string(b), "\n") {
-			if l = strings.TrimSpace(l); sshconf.Fingerprint(l) != "" && !strings.HasPrefix(l, "#") {
-				keys = append(keys, l)
-			}
-		}
+	keys, err := readKeyFiles(keyFiles)
+	if err != nil {
+		return err
 	}
 	conn, err := c.open()
 	if err != nil {
@@ -197,6 +194,25 @@ func UserAdd(c Config, name string, keyFiles []string, alias string) error {
 	}
 	printConfig(c, name, alias, f)
 	return nil
+}
+
+// readKeyFiles reads the public keys in files (--key): every line that is a
+// key, trimmed; comment lines are skipped. They are read before anything
+// connects, so a missing file fails early.
+func readKeyFiles(files []string) ([]string, error) {
+	var keys []string
+	for _, kf := range files {
+		b, err := os.ReadFile(kf)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if l = strings.TrimSpace(l); sshconf.Fingerprint(l) != "" && !strings.HasPrefix(l, "#") {
+				keys = append(keys, l)
+			}
+		}
+	}
+	return keys, nil
 }
 
 // MaxInviteTTL is the longest an admin invite stays valid: whoever holds an

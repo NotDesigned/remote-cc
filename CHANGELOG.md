@@ -13,6 +13,7 @@
 ### 变更
 
 - 修复提示文字：`server update --all` 有服务器失败时，结尾一行不再说「有会话的服务器被跳过」（从 0.8.4 起有会话也照常更新），只报失败的数量，每台的原因见上面的汇总。`server list` 和 `server update --all` 在还没有记住服务器时，提示里补上了 `server init`。
+- `server setup --key` 和 `server user add --key` 读公钥文件的规则统一：只取公钥行，跳过以 `#` 开头的注释行（以前 `server setup` 不跳过注释行）。
 
 ### 移除
 
