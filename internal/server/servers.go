@@ -116,7 +116,7 @@ func ListKnown() error {
 		return err
 	}
 	if len(ks) == 0 {
-		fmt.Printf("no servers remembered yet; server setup, server update and server migrate add them\n")
+		fmt.Println("no servers remembered yet; server setup, server init, server update and server migrate add them")
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
@@ -135,7 +135,7 @@ func UpdateAll(base Config, image string, force bool) error {
 		return err
 	}
 	if len(ks) == 0 {
-		return fmt.Errorf("no servers remembered yet: run `%s server update SERVER` once for each (server setup and server migrate also remember them)", remote.Prog)
+		return fmt.Errorf("no servers remembered yet: run `%s server update SERVER` once for each (server setup, server init and server migrate also remember them)", remote.Prog)
 	}
 	type outcome struct {
 		k   Known
@@ -167,7 +167,7 @@ func UpdateAll(base Config, image string, force bool) error {
 		fmt.Printf("  %-40s %s\n", name, st)
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d of %d servers failed (servers with active sessions are skipped unless --force)", failed, len(res))
+		return fmt.Errorf("%d of %d servers failed", failed, len(res))
 	}
 	return nil
 }
