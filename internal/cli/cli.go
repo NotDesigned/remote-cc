@@ -58,7 +58,6 @@ func (c *command) synopsis() string {
 // invocation is a parsed command line.
 type invocation struct {
 	cmd     *command
-	name    string        // the name it was called by
 	target  remote.Target // ssh options and -v (Dest left for the command)
 	pos     []string      // positional arguments
 	after   []string      // everything after "--"
@@ -318,7 +317,7 @@ With no HOST, the profile and server set for this directory (rcb use) apply.
 // lookup finds the command args start with: the longest name that matches
 // whole words. noun is set when args start with a command group ("server",
 // "server user", …) but name none of its commands: the longest such group.
-func lookup(args []string) (c *command, name string, rest []string, noun string) {
+func lookup(args []string) (c *command, rest []string, noun string) {
 	for _, n := range []int{3, 2, 1} {
 		if len(args) < n {
 			continue
@@ -326,16 +325,16 @@ func lookup(args []string) (c *command, name string, rest []string, noun string)
 		words := strings.Join(args[:n], " ")
 		for _, c := range commands {
 			if c.name == words {
-				return c, words, args[n:], ""
+				return c, args[n:], ""
 			}
 		}
 	}
 	for n := min(2, len(args)); n > 0; n-- {
 		if w := strings.Join(args[:n], " "); isNoun(w) {
-			return nil, "", nil, w
+			return nil, nil, w
 		}
 	}
-	return nil, "", nil, ""
+	return nil, nil, ""
 }
 
 func isNoun(w string) bool {
@@ -381,20 +380,20 @@ func Main(args []string, version string) int {
 		fmt.Fprintf(os.Stderr, "rcc: %s is now: %s %s (see: %[2]s help %[3]s)\n", old, remote.Prog, now)
 		return 2
 	}
-	c, name, rest, noun := lookup(args)
+	c, rest, noun := lookup(args)
 	if noun != "" {
 		groupUsage(os.Stderr, noun)
 		return 2
 	}
 	if c == nil { // anything else is a session: rcc [options] HOST [DIR]
-		c, name, rest = commands[0], "", args
+		c, rest = commands[0], args
 	}
-	return dispatch(c, name, rest, version)
+	return dispatch(c, rest, version)
 }
 
 func rcbDirectory(dir string) bool { _, _, ok := rcb.Lookup(dir); return ok }
 
-func dispatch(c *command, name string, args []string, version string) int {
+func dispatch(c *command, args []string, version string) int {
 	update.CleanupOld()
 	if !c.noJob {
 		// Whatever rcc starts on this machine (commands, ssh) ends with it.
@@ -419,7 +418,7 @@ func dispatch(c *command, name string, args []string, version string) int {
 	if err != nil {
 		return usageError(c, err)
 	}
-	in.name, in.version = name, version
+	in.version = version
 	return c.run(in)
 }
 
@@ -523,7 +522,7 @@ func runHelp(in *invocation) int {
 		usage(os.Stdout)
 		return 0
 	}
-	c, _, rest, noun := lookup(in.pos)
+	c, rest, noun := lookup(in.pos)
 	switch {
 	case noun != "":
 		groupUsage(os.Stdout, noun)

@@ -12,7 +12,7 @@ import (
 
 func find(t *testing.T, args ...string) *command {
 	t.Helper()
-	c, _, rest, noun := lookup(args)
+	c, rest, noun := lookup(args)
 	if c == nil || noun != "" || len(rest) != 0 {
 		t.Fatalf("lookup %q: %v %q %q", args, c, rest, noun)
 	}
@@ -78,27 +78,27 @@ func TestLookup(t *testing.T) {
 		"server user add root@h alice": "server user add", "device join inv": "device join", "server user rebuild h bob": "server user rebuild", "host list": "host list", "server update --all": "server update", "server list": "server list",
 		"account login cc": "account login", "account list cc": "account list", "rcb use p": "rcb use", "server egress h": "server egress",
 	} {
-		c, name, _, _ := lookup(strings.Fields(args))
-		if c == nil || c.name != want || !strings.HasPrefix(args, name) {
-			t.Errorf("%q: %v %q", args, c, name)
+		c, _, _ := lookup(strings.Fields(args))
+		if c == nil || c.name != want || !strings.HasPrefix(args, c.name) {
+			t.Errorf("%q: %v", args, c)
 		}
 	}
 	for _, noun := range []string{"server user", "server", "device", "rcb", "account"} {
-		if c, _, _, n := lookup(append(strings.Fields(noun), "bogus")); c != nil || n != noun {
+		if c, _, n := lookup(append(strings.Fields(noun), "bogus")); c != nil || n != noun {
 			t.Errorf("%s bogus: %v %q", noun, c, n)
 		}
 	}
 	// Earlier names are gone, and the new ones they point to exist.
 	for old, now := range renamed {
-		if c, _, _, _ := lookup([]string{old, "h"}); c != nil {
+		if c, _, _ := lookup([]string{old, "h"}); c != nil {
 			t.Errorf("%s still runs %q", old, c.name)
 		}
-		if c, _, rest, n := lookup(strings.Fields(now)); (c == nil || len(rest) != 0) && n != now {
+		if c, rest, n := lookup(strings.Fields(now)); (c == nil || len(rest) != 0) && n != now {
 			t.Errorf("%s → %q: no such command", old, now)
 		}
 	}
 	// A host is a session.
-	if c, _, _, n := lookup([]string{"myserver-cc", "."}); c != nil || n != "" {
+	if c, _, n := lookup([]string{"myserver-cc", "."}); c != nil || n != "" {
 		t.Errorf("host: %v %q", c, n)
 	}
 }
