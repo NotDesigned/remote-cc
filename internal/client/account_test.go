@@ -76,6 +76,40 @@ func TestResolveAccountRCB(t *testing.T) {
 	}
 }
 
+func TestPinAccount(t *testing.T) {
+	t.Setenv("RCC_ACCOUNT", "work")
+	p := &rcb.Profile{ID: "p-1"}
+	// --rcb: the profile's account, RCC_ACCOUNT ignored.
+	c := Config{RCB: p}
+	if err := c.PinAccount(); err != nil || c.Account != "rcb-p-1" {
+		t.Errorf("rcb: %q %v", c.Account, err)
+	}
+	c = Config{RCB: p, Account: "rcb-p-1"}
+	if err := c.PinAccount(); err != nil || c.Account != "rcb-p-1" {
+		t.Errorf("rcb, same --account: %q %v", c.Account, err)
+	}
+	c = Config{RCB: p, Account: "default"}
+	if err := c.PinAccount(); err == nil || err.Error() != "--rcb p-1 uses account rcb-p-1; drop --account default" {
+		t.Errorf("rcb with another --account: %v", err)
+	}
+	// Without --rcb: --account, else RCC_ACCOUNT.
+	c = Config{}
+	if c.PinAccount(); c.Account != "work" {
+		t.Errorf("env: %q", c.Account)
+	}
+	c = Config{Account: "home"}
+	if c.PinAccount(); c.Account != "home" {
+		t.Errorf("flag: %q", c.Account)
+	}
+	// resolveAccount applies the --rcb rule only: RCC_ACCOUNT is the caller's.
+	s := &session{cfg: Config{}, facts: map[string]string{"home": "/root", "cfgdir": "/root/.claude"}, conn: &remote.Conn{}}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	if err := s.resolveAccount(); err != nil || s.cfg.Account == "work" || !s.autoAccount {
+		t.Errorf("resolveAccount read RCC_ACCOUNT: %q %v", s.cfg.Account, err)
+	}
+}
+
 // fakeRCB answers grants (g1, g2, …) and exit checks (exits in order; "" = fail).
 func fakeRCB(t *testing.T, exits ...string) (*rcb.Link, *[]string) {
 	var calls []string

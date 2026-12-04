@@ -94,29 +94,13 @@ func account(in *invocation, action string) int {
 	return code(client.Account(c, action, after))
 }
 
-// withRCB resolves --rcb (if any) into c and settles the Claude account.
+// withRCB resolves --rcb (if any) into c and settles the Claude account,
+// so that a conflict fails before a grant is fetched or ssh runs.
 func withRCB(c *client.Config, sel string) (err error) {
 	if c.RCB, c.RCBLink, err = rcbProfile(sel); err != nil {
 		return err
 	}
-	return pinAccount(c)
-}
-
-// pinAccount picks the Claude account: --rcb always means its profile's own
-// (RCC_ACCOUNT does not apply, a different --account is an error); else
-// --account, else RCC_ACCOUNT.
-func pinAccount(c *client.Config) error {
-	if p := c.RCB; p != nil {
-		if c.Account != "" && c.Account != p.Account() {
-			return fmt.Errorf("--rcb %s uses account %s; drop --account %s", p.ID, p.Account(), c.Account)
-		}
-		c.Account = p.Account()
-		return nil
-	}
-	if c.Account == "" {
-		c.Account = os.Getenv("RCC_ACCOUNT")
-	}
-	return nil
+	return c.PinAccount()
 }
 
 // rcbProfile resolves --rcb against the linked remote-claude-browser.
