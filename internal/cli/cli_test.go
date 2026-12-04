@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"errors"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"remote-cc/internal/client"
 )
 
 func find(t *testing.T, args ...string) *command {
@@ -149,5 +152,31 @@ func TestHelpNamesEnv(t *testing.T) {
 		if !inHelp[v] {
 			t.Errorf("no command's help names %s", v)
 		}
+	}
+}
+
+// sessionTarget: HOST and DIR as given; a missing default is bad usage
+// (exit 2), a failed --rcb a failure (exit 1).
+func TestSessionTarget(t *testing.T) {
+	for _, v := range []string{"XDG_CONFIG_HOME", "HOME", "APPDATA"} { // the config dir on each OS
+		t.Setenv(v, t.TempDir())
+	}
+	t.Setenv("RCC_ACCOUNT", "work")
+	t.Chdir(t.TempDir())
+	s := commands[0]
+	in, _ := parse(s, []string{"-p", "2200", "h", "d"})
+	var c client.Config
+	if pos, err := sessionTarget(in, &c); err != nil || !reflect.DeepEqual(pos, []string{"h", "d"}) ||
+		c.Dest != "h" || !reflect.DeepEqual(c.Args, []string{"-p", "2200"}) || c.Account != "work" {
+		t.Fatalf("%q %+v %v", pos, c, err)
+	}
+	in, _ = parse(s, nil)
+	var bad badUsage
+	if _, err := sessionTarget(in, &client.Config{}); !errors.As(err, &bad) {
+		t.Errorf("no HOST, no rcb use: %v", err)
+	}
+	in, _ = parse(s, []string{"--rcb", "p", "h"})
+	if _, err := sessionTarget(in, &client.Config{}); err == nil || errors.As(err, &bad) {
+		t.Errorf("--rcb, not linked: %v", err)
 	}
 }

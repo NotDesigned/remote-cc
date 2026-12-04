@@ -445,6 +445,16 @@ func usageError(c *command, err error) int {
 // with the synopsis) rather than a failure.
 type badUsage struct{ error }
 
+// runErr is the exit code for a run function's err: 0 for nil, 2 with the
+// synopsis for a badUsage, else 1.
+func runErr(in *invocation, err error) int {
+	var bad badUsage
+	if errors.As(err, &bad) {
+		return usageError(in.cmd, bad.error)
+	}
+	return fail(err)
+}
+
 // usage is the overview: every command with its positional arguments,
 // grouped. The options are in `rcc help COMMAND`.
 func usage(w io.Writer) {

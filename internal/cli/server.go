@@ -38,12 +38,7 @@ func admin(run func(in *invocation, c server.Config) error) func(*invocation) in
 		if err != nil {
 			return usageError(in.cmd, err)
 		}
-		err = run(in, c)
-		var bad badUsage
-		if errors.As(err, &bad) {
-			return usageError(in.cmd, bad.error)
-		}
-		return fail(err)
+		return runErr(in, run(in, c))
 	}
 }
 
