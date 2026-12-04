@@ -23,10 +23,13 @@ go build -o remote-cc ./cmd/rcc         # 不带内嵌 shim，见下文
 | --- | --- |
 | `cmd/rcc`、`internal/cli` | 程序入口和命令表（命令、参数和帮助文字都在 `internal/cli/cli.go` 的命令表里） |
 | `internal/client` | 电脑一侧：会话、Claude 账号、设备、RCB 一键登录 |
+| `internal/update` | 电脑上 remote-cc 的自我更新：从 GitHub Release 下载，用 `SHA256SUMS` 校验 |
 | `internal/server` | 管理命令：`server …` 和 `server user …` |
 | `internal/scripts` | 在容器和宿主机上执行的 shell 脚本（`.sh` 文件，编译时嵌入） |
 | `internal/remote`、`internal/sshconf` | ssh 连接与提权；电脑上的 ssh 配置、密钥、邀请码 |
 | `internal/agent`、`internal/shim`、`internal/fsserver`、`internal/procjob` | 命令通道（电脑上的命令服务、容器里的 shim）、文件通道（SFTP）、进程清理 |
+| `cmd/rcc-shim`、`internal/shimcmd` | 容器里的 `rcc-shim`：Claude Code 经 `CLAUDE_CODE_SHELL_PREFIX` 运行它，它也启动会话的守护进程 |
+| `internal/session`、`internal/resume`、`internal/pathmap`、`internal/embedded`、`internal/atomicfile`、`internal/proto` | 会话的守护进程和可续接的字节流；电脑和容器之间的路径换算；内嵌的 `rcc-shim`；配置文件的原子写入；命令通道和终端流共用的帧格式 |
 | `internal/rcb`、`internal/egress`、`internal/netexec`、`cmd/rcc-egress` | RCB 客户端、出口主机、进入节点命名空间 |
 | `internal/docs` | 文档检查 |
 | `deploy/` | 服务端镜像、出口主机镜像和 compose 文件 |
