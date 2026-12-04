@@ -1,5 +1,6 @@
 // Package agent is the A-side executor: it accepts connections from rcc-shim
-// (forwarded from B over ssh) and runs each requested command locally.
+// (relayed from B by the session daemon, see internal/proto) and runs each
+// requested command locally.
 package agent
 
 import (
