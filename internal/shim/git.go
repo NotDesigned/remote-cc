@@ -33,18 +33,16 @@ func Git(args []string) int {
 		err := syscall.Exec(real, append([]string{"git"}, args...), os.Environ())
 		return fail("exec %s: %v", real, err)
 	}
-	c, done, code := connect()
+	c, nc, code := connect()
 	if c == nil {
 		return code
 	}
-	defer done()
-	return exchange(c, proto.Start{
-		Version: proto.Version,
-		Token:   os.Getenv(EnvToken),
-		Cwd:     dir,
-		Env:     gitEnv(os.Environ()),
-		Argv:    append([]string{"git"}, rest...),
-	}, "")
+	defer nc.Close()
+	return exchange(c, start(proto.Start{
+		Cwd:  dir,
+		Env:  gitEnv(os.Environ()),
+		Argv: append([]string{"git"}, rest...),
+	}), "")
 }
 
 // gitTarget works out the directory a git command acts on (cwd, changed by

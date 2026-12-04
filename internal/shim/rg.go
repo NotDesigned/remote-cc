@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/signal"
 	"path"
 	"strings"
 	"syscall"
@@ -58,8 +57,9 @@ var rgHereOnly = map[string]bool{
 	"--file": true, "-f": true, "--pre": true, "--ignore-file": true, "--hostname-bin": true,
 }
 
-// Options after which rg takes no pattern (the positionals are all paths).
-var rgNoPattern = map[string]bool{"--files": true}
+// Options after which every positional is a path: rg takes no pattern
+// (--files), or has it already (--regexp; -e is handled with the short ones).
+var rgNoPattern = map[string]bool{"--files": true, "--regexp": true}
 
 // Options that make rg do something other than search: stay on B.
 var rgNoSearch = map[string]bool{
@@ -89,9 +89,6 @@ func rgTarget(cwd, root string, args []string) (dir string, paths []int, ok bool
 			name, _, hasValue := strings.Cut(a, "=")
 			if rgHereOnly[name] || rgNoSearch[name] {
 				return "", nil, false
-			}
-			if name == "--regexp" {
-				pattern = false
 			}
 			if rgNoPattern[name] {
 				pattern = false
@@ -170,40 +167,27 @@ func rgMissingOnA() bool {
 }
 
 // rgOnA runs the search on A. done is false when it did not start there
-// (A unreachable, no rg there, an older agent): nothing was written then,
-// and the caller runs it on B instead.
+// (A unreachable, no rg there, any other error before output): nothing was
+// written then, not even an error, and the caller runs it on B instead.
 func rgOnA(dir string, args []string, paths []int) (code int, done bool) {
-	addr := os.Getenv(EnvSock)
-	if addr == "" {
-		return 0, false
-	}
-	nc, err := dial(addr)
+	c, nc, err := dialAgent()
 	if err != nil {
 		return 0, false
 	}
 	defer nc.Close()
-	c := proto.NewConn(nc)
-	err = c.WriteJSON(proto.TStart, proto.Start{
-		Version: proto.Version,
-		Token:   os.Getenv(EnvToken),
-		Cwd:     dir,
-		Argv:    append([]string{"rg"}, args...),
-		Paths:   paths,
-	})
+	err = c.WriteJSON(proto.TStart, start(proto.Start{
+		Cwd:   dir,
+		Argv:  append([]string{"rg"}, args...),
+		Paths: paths,
+	}))
 	if err != nil {
 		return 0, false
 	}
 	// rg reads no stdin when given paths.
 	c.Write(proto.TStdinEOF, nil)
-
-	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigs)
-	go func() {
-		for s := range sigs {
-			c.WriteJSON(proto.TSignal, proto.Signal{Name: sigName(s)})
-		}
-	}()
+	// Stopped on return: a search that falls back runs B's rg in this
+	// process.
+	defer forwardSignals(c)()
 
 	wrote := false
 	for {
@@ -225,8 +209,7 @@ func rgOnA(dir string, args []string, paths []int) (code int, done bool) {
 			if wrote {
 				return fail("%s", f.Payload), true
 			}
-			msg := string(f.Payload)
-			if strings.Contains(msg, proto.RgMissing) || strings.Contains(msg, `cannot run "rg"`) {
+			if strings.Contains(string(f.Payload), proto.RgMissing) {
 				if mf := rgMissingFile(); mf != "" {
 					os.WriteFile(mf, nil, 0o600)
 				}
