@@ -94,7 +94,7 @@ type session struct {
 	autoAccount   bool   // acct is this machine's own account
 	cfg0, ccfg    string // default config dir; the one claude uses
 	prof          string // history profile dir, "" = none
-	run, cache    string // per-session dir and rcc cache on the server
+	run           string // per-session dir on the server (under cacheDir)
 
 	hangup   chan struct{}      // closed on SIGTERM/SIGHUP: end Claude Code
 	prefetch <-chan grantResult // --rcb: the first grant, fetched during the probe
@@ -254,10 +254,16 @@ func (s *session) check() error {
 		s.prof = f["home"] + "/.local/share/rcc/profiles/" + profile
 	}
 	s.conn.Logf("history profile: %s", map[bool]string{true: s.prof, false: "the account's own"}[s.prof != ""])
-	s.cache = f["home"] + "/.cache/rcc"
-	s.run = s.cache + "/run/" + s.id
+	s.run = s.cacheDir() + "/run/" + s.id
 	return nil
 }
+
+// cacheDir is rcc's cache on the server: shims and per-session dirs. It
+// follows the current probe (account commands never run check).
+func (s *session) cacheDir() string { return s.facts["home"] + "/.cache/rcc" }
+
+// shimPath is where client/upload.sh puts the rcc-shim with this sha256.
+func (s *session) shimPath(sha string) string { return s.cacheDir() + "/shims/" + sha + "/rcc-shim" }
 
 // shimBinary picks the rcc-shim build for the server's architecture.
 func (s *session) shimBinary() ([]byte, error) {
@@ -303,7 +309,7 @@ func (s *session) ensureShim() (string, error) {
 		body = b.Bytes()
 	}
 	s.conn.Logf("rcc-shim: uploading %d KiB", len(body)>>10)
-	c := s.conn.Script(false, nil, remote.Vars("CACHE", s.facts["home"]+"/.cache/rcc", "SHIM_SHA", sha, "GZ", remote.Bool(gz))+scripts.Get("client/upload.sh"))
+	c := s.conn.Script(false, nil, remote.Vars("CACHE", s.cacheDir(), "SHIM_SHA", sha, "GZ", remote.Bool(gz))+scripts.Get("client/upload.sh"))
 	c.Stdin = bytes.NewReader(body)
 	c.Stderr = os.Stderr
 	if err := c.Run(); err != nil {
@@ -320,7 +326,7 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 	}
 	homeCfg := shadowHome(s.facts, s.acct, s.ccfg)
 	s.conn.Logf("~/.claude in the session: %s", map[bool]string{true: "the account's config dir", false: "unchanged"}[homeCfg != ""])
-	common := remote.Vars("RUN", s.run, "CACHE", s.cache, "R", s.remote, "PROF", s.prof, "CFG", s.ccfg,
+	common := remote.Vars("RUN", s.run, "CACHE", s.cacheDir(), "R", s.remote, "PROF", s.prof, "CFG", s.ccfg,
 		"ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "HOMECFG", homeCfg, "SHIM_SHA", shimSHA)
 	// Normally the daemon has already removed everything; this covers a
 	// session that never started.

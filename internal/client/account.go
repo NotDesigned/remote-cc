@@ -239,7 +239,7 @@ func (s *session) installShim() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.facts["home"] + "/.cache/rcc/shims/" + sha + "/rcc-shim", nil
+	return s.shimPath(sha), nil
 }
 
 // checkEmail warns when the new login is not the profile's Claude account.

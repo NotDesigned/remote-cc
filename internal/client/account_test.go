@@ -207,3 +207,16 @@ func TestStatusEmail(t *testing.T) {
 		t.Error("no status read as one")
 	}
 }
+
+// The server-side paths client/upload.sh and launch.sh use, from the
+// current probe's home (account commands never run check).
+func TestCachePaths(t *testing.T) {
+	s := &session{facts: map[string]string{"home": "/root"}}
+	if s.cacheDir() != "/root/.cache/rcc" || s.shimPath("abc") != "/root/.cache/rcc/shims/abc/rcc-shim" {
+		t.Fatalf("%q %q", s.cacheDir(), s.shimPath("abc"))
+	}
+	s.facts = map[string]string{"home": "/home/u"} // reprobe
+	if s.shimPath("abc") != "/home/u/.cache/rcc/shims/abc/rcc-shim" {
+		t.Fatalf("after reprobe: %q", s.shimPath("abc"))
+	}
+}
