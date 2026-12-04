@@ -85,7 +85,7 @@ var (
 		return server.UserAdd(c, in.pos[1], in.l("--key"), in.s("--alias"))
 	})
 	runUserInvite = admin(func(in *invocation, c server.Config) error {
-		d := 7 * 24 * time.Hour
+		d := server.DefaultInviteTTL
 		if ttl := in.s("--ttl"); ttl != "" {
 			var err error
 			if d, err = time.ParseDuration(ttl); err != nil {

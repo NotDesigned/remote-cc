@@ -51,9 +51,11 @@ func (c *Config) image() string {
 	return c.Image
 }
 
+const defaultInstallDir = "/opt/remote-cc"
+
 func (c *Config) defaults() {
 	if c.InstallDir == "" {
-		c.InstallDir = "/opt/remote-cc"
+		c.InstallDir = defaultInstallDir
 	}
 	if c.DataDir == "" {
 		c.DataDir = "/var/lib/remote-cc"
@@ -211,7 +213,7 @@ func UserAdd(c Config, name string, keyFiles []string, alias string) error {
 	}
 	fmt.Fprintf(os.Stderr, "rcc: user %s is ready (container rcc-%s, %s key(s))\n", name, name, f["keys"])
 	if len(keys) == 0 {
-		return invite(conn, c, name, alias, 7*24*time.Hour)
+		return invite(conn, c, name, alias, DefaultInviteTTL)
 	}
 	printConfig(c, name, alias, f)
 	return nil
@@ -236,9 +238,12 @@ func readKeyFiles(files []string) ([]string, error) {
 	return keys, nil
 }
 
-// MaxInviteTTL is the longest an admin invite stays valid: whoever holds an
-// unused invite can add a device.
-const MaxInviteTTL = 30 * 24 * time.Hour
+// How long an admin invite stays valid: whoever holds an unused invite can
+// add a device. (invite counts whole hours, at least one.)
+const (
+	DefaultInviteTTL = 7 * 24 * time.Hour
+	MaxInviteTTL     = 30 * 24 * time.Hour
+)
 
 // UserInvite prints a one-time invite for an existing user.
 func UserInvite(c Config, name, alias string, ttl time.Duration) error {

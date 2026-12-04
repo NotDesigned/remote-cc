@@ -161,7 +161,7 @@ func UpdateAll(base Config, force bool) error {
 			st, failed = "FAILED: "+firstLine(r.err.Error()), failed+1
 		}
 		name := r.k.Dest
-		if r.k.InstallDir != "/opt/remote-cc" {
+		if r.k.InstallDir != defaultInstallDir {
 			name += " " + r.k.InstallDir
 		}
 		fmt.Printf("  %-40s %s\n", name, st)
