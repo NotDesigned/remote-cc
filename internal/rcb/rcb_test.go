@@ -2,6 +2,7 @@ package rcb
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,6 +66,38 @@ func TestProfiles(t *testing.T) {
 	}
 	if _, err := Profiles(Link{URL: srv.URL, Token: "rcck_bad"}); err == nil || !strings.Contains(err.Error(), "rejected") {
 		t.Errorf("bad token: %v", err)
+	}
+}
+
+// Profiles accepts only a 200 with a JSON body, and shows no message of
+// the server's: `rcb login` relies on it to recognise a workbench.
+func TestProfilesAnswers(t *testing.T) {
+	answers := map[string]struct {
+		status int
+		body   string
+	}{
+		"forbidden": {403, `{"message":"not yours"}`}, "nocontent": {204, ""}, "created": {201, "not json"},
+		"empty": {200, ""}, "html": {200, "<html>"}, "null": {200, "null"}, "object": {200, "{}"},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a := answers[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		w.WriteHeader(a.status)
+		w.Write([]byte(a.body))
+	}))
+	defer srv.Close()
+	for tok, want := range map[string]string{
+		"forbidden": "remote-claude-browser answered HTTP 403", "nocontent": "remote-claude-browser answered HTTP 204",
+		"created": "remote-claude-browser answered HTTP 201", "empty": "unexpected answer from " + srv.URL,
+		"html": "unexpected answer from " + srv.URL, "null": "", "object": "",
+	} {
+		ps, err := Profiles(Link{URL: srv.URL, Token: tok})
+		if got := fmt.Sprint(err); (want == "" && err != nil) || (want != "" && !strings.HasPrefix(got, want)) || len(ps) != 0 {
+			t.Errorf("%s: %v %v, want %q", tok, ps, err, want)
+		}
+	}
+	srv.Close()
+	if _, err := Profiles(Link{URL: srv.URL, Token: "x"}); err == nil || !strings.HasPrefix(err.Error(), "remote-claude-browser at "+srv.URL+": ") {
+		t.Errorf("unreachable: %v", err)
 	}
 }
 
