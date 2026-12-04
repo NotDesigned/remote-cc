@@ -48,58 +48,48 @@ func Git(args []string) int {
 }
 
 // gitTarget works out the directory a git command acts on (cwd, changed by
-// leading -C options) and whether it is inside root. For a forwarded call it
-// returns that directory and the arguments without the -C options.
+// leading -C options) and whether it is inside root, as is every path given
+// with --git-dir or --work-tree. For a forwarded call it returns that
+// directory and the arguments without the -C options.
 func gitTarget(cwd, root string, args []string) (dir string, rest []string, inRoot bool) {
 	dir = cwd
-	i := 0
-	for i < len(args) {
+	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if !strings.HasPrefix(a, "-") {
+			// The subcommand: global options end here.
+			rest = append(rest, args[i:]...)
+			break
+		}
+		value := i+1 < len(args) // a value follows (a trailing option has none)
 		switch {
-		case a == "-C" && i+1 < len(args):
-			if p := args[i+1]; path.IsAbs(p) {
-				dir = path.Clean(p)
-			} else if p != "" {
-				dir = path.Join(dir, p)
+		case a == "-C" && value:
+			// Resolved here, not forwarded.
+			if p := args[i+1]; p != "" {
+				dir = abs(dir, p)
 			}
-			i += 2
+			i++
 			continue
-		case a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
-			// A separate path or value; paths must lie inside root too.
-			if i+1 < len(args) && a != "-c" && a != "--namespace" && !inside(abs(dir, args[i+1]), root) {
+		case (a == "--git-dir" || a == "--work-tree") && value:
+			if !inside(abs(dir, args[i+1]), root) {
 				return cwd, args, false
 			}
-			i += 2
+			rest = append(rest, a, args[i+1])
+			i++
+			continue
+		case (a == "-c" || a == "--namespace") && value:
+			rest = append(rest, a, args[i+1])
+			i++
 			continue
 		case strings.HasPrefix(a, "--git-dir=") || strings.HasPrefix(a, "--work-tree="):
 			_, v, _ := strings.Cut(a, "=")
 			if !inside(abs(dir, v), root) {
 				return cwd, args, false
 			}
-		case !strings.HasPrefix(a, "-"):
-			// The subcommand: global options end here.
-			i = len(args)
-			continue
 		}
-		i++
+		rest = append(rest, a)
 	}
 	if root == "" || !inside(dir, root) {
 		return cwd, args, false
-	}
-	for j := 0; j < len(args); j++ {
-		if !strings.HasPrefix(args[j], "-") {
-			rest = append(rest, args[j:]...)
-			break
-		}
-		if args[j] == "-C" && j+1 < len(args) {
-			j++
-			continue
-		}
-		rest = append(rest, args[j])
-		if (args[j] == "-c" || args[j] == "--git-dir" || args[j] == "--work-tree" || args[j] == "--namespace") && j+1 < len(args) {
-			j++
-			rest = append(rest, args[j])
-		}
 	}
 	return dir, rest, true
 }

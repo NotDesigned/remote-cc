@@ -23,6 +23,17 @@ func TestGitTarget(t *testing.T) {
 		{"/home/u/projX", []string{"status"}, "", nil, false},
 		{"/home/u/proj", []string{"--git-dir=/elsewhere/.git", "status"}, "", nil, false},
 		{"/home/u/proj", []string{"--no-pager", "diff"}, "/home/u/proj", []string{"--no-pager", "diff"}, true},
+		// A path option is resolved against the directory -C chose.
+		{"/home/u/proj", []string{"-C", "sub", "--git-dir", "../x", "status"}, "/home/u/proj/sub", []string{"--git-dir", "../x", "status"}, true},
+		{"/home/u/proj", []string{"-C", "sub", "--git-dir", "../../x", "status"}, "", nil, false},
+		{"/home/u/proj", []string{"--work-tree=/elsewhere", "status"}, "", nil, false},
+		{"/home/u/proj", []string{"--work-tree", "/elsewhere", "status"}, "", nil, false},
+		// A trailing option without its value passes through unchecked.
+		{"/home/u/proj", []string{"-C"}, "/home/u/proj", []string{"-C"}, true},
+		{"/home/u/proj", []string{"-c"}, "/home/u/proj", []string{"-c"}, true},
+		{"/home/u/proj", []string{"--git-dir"}, "/home/u/proj", []string{"--git-dir"}, true},
+		// An empty argument ends the options, like a subcommand.
+		{"/home/u/proj", []string{"", "-C", "/elsewhere"}, "/home/u/proj", []string{"", "-C", "/elsewhere"}, true},
 	}
 	for _, c := range cases {
 		dir, rest, in := gitTarget(c.cwd, root, c.args)
