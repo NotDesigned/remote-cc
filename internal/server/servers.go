@@ -128,8 +128,8 @@ func ListKnown() error {
 }
 
 // UpdateAll runs Update on every remembered server, one after another, and
-// reports each outcome. base supplies -v and similar settings.
-func UpdateAll(base Config, image string, force bool) error {
+// reports each outcome. base supplies -v, --image and similar settings.
+func UpdateAll(base Config, force bool) error {
 	ks, err := KnownServers()
 	if err != nil {
 		return err
@@ -147,7 +147,7 @@ func UpdateAll(base Config, image string, force bool) error {
 		c := base
 		c.Target = remote.Target{SSH: base.SSH, Args: k.Args, Dest: k.Dest, Verbose: base.Verbose}
 		c.InstallDir = k.InstallDir
-		err := Update(c, image, force)
+		err := Update(c, force)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "rcc:", err)
 		}

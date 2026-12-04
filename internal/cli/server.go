@@ -48,7 +48,7 @@ var (
 		if in.s("--rcb") == "" {
 			return badUsage{errors.New("server egress needs --rcb URL (your remote-claude-browser)")}
 		}
-		return server.Egress(c, in.s("--rcb"), c.Image)
+		return server.Egress(c, in.s("--rcb"))
 	})
 	runServerMigrate = admin(func(in *invocation, c server.Config) error {
 		if in.s("--user") == "" {
@@ -61,11 +61,11 @@ var (
 		case in.b("--all") && len(in.pos) != 0:
 			return badUsage{errors.New("server update --all takes no SERVER")}
 		case in.b("--all"):
-			return server.UpdateAll(c, c.Image, in.b("--force"))
+			return server.UpdateAll(c, in.b("--force"))
 		case len(in.pos) == 0:
 			return badUsage{errors.New("server update needs SERVER, or --all")}
 		}
-		return server.Update(c, c.Image, in.b("--force"))
+		return server.Update(c, in.b("--force"))
 	})
 	runRemoveServer = admin(func(in *invocation, c server.Config) error { return server.Remove(c, in.b("--purge")) })
 	runServers      = admin(func(in *invocation, c server.Config) error {

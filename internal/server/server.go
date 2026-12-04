@@ -31,10 +31,24 @@ type Config struct {
 	DataDir       string // /var/lib/remote-cc (init only; later read from .env)
 	Port          int    // 2222
 	Bind          string // "" = all interfaces, IPv4 and IPv6
-	Image         string // ghcr.io/notdesigned/remote-cc-server:latest
+	// Image is --image. "" is not filled in by defaults, because it means
+	// something else per command: setup, init and migrate install
+	// defaultImage (see image); update keeps the server's configured
+	// image; egress uses the published egress image.
+	Image         string
 	PublicHost    string // address users connect to; default: what ssh resolves Dest to
 	Name          string // instance: gateway "<name>-gateway", network "<name>"; default remote-cc
 	InstallDocker bool
+}
+
+const defaultImage = "ghcr.io/notdesigned/remote-cc-server:latest"
+
+// image is the server image to install: --image, else the published one.
+func (c *Config) image() string {
+	if c.Image == "" {
+		return defaultImage
+	}
+	return c.Image
 }
 
 func (c *Config) defaults() {
@@ -46,9 +60,6 @@ func (c *Config) defaults() {
 	}
 	if c.Port == 0 {
 		c.Port = 2222
-	}
-	if c.Image == "" {
-		c.Image = "ghcr.io/notdesigned/remote-cc-server:latest"
 	}
 	if c.Name == "" {
 		c.Name = "remote-cc"
@@ -85,7 +96,7 @@ func (c *Config) workerParam() string {
 
 func (c *Config) initParams() string {
 	return remote.Vars("DIR", c.InstallDir, "DATA", c.DataDir, "PORT", strconv.Itoa(c.Port), "BIND", c.Bind,
-		"IMAGE", c.Image, "GW", c.Name+"-gateway", "NET", c.Name, "INSTALL_DOCKER", remote.Bool(c.InstallDocker),
+		"IMAGE", c.image(), "GW", c.Name+"-gateway", "NET", c.Name, "INSTALL_DOCKER", remote.Bool(c.InstallDocker),
 		"COMPOSE_B64", remote.Base64(deploy.ComposeGateway))
 }
 
@@ -401,7 +412,7 @@ func Migrate(c Config, name, alias string, force bool) error {
 	}
 	defer conn.Close()
 	fmt.Fprintf(os.Stderr, "rcc: converting %s (first user: %s) …\n", c.Dest, name)
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "IMAGE", c.Image, "FORCE", remote.Bool(force),
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "IMAGE", c.image(), "FORCE", remote.Bool(force),
 		"GW", c.Name+"-gateway", "NET", c.Name,
 		"COMPOSE_GW_B64", remote.Base64(deploy.ComposeGateway), "COMPOSE_USER_B64", remote.Base64(deploy.ComposeUser)),
 		scripts.Host("server/migrate.sh"))
@@ -419,14 +430,15 @@ func Migrate(c Config, name, alias string, force bool) error {
 
 // Update pulls the latest images and recreates containers that changed,
 // the egress host's too when one is installed (same token and settings).
-func Update(c Config, image string, force bool) error {
+// c.Image "" keeps the server's configured image.
+func Update(c Config, force bool) error {
 	conn, err := c.open()
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 	fmt.Fprintf(os.Stderr, "rcc: updating remote-cc server on %s …\n", c.Dest)
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "IMAGE", image, "FORCE", remote.Bool(force),
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "IMAGE", c.Image, "FORCE", remote.Bool(force),
 		"COMPOSE_GW_B64", remote.Base64(deploy.ComposeGateway), "COMPOSE_USER_B64", remote.Base64(deploy.ComposeUser),
 		"COMPOSE_EGRESS_B64", remote.Base64(deploy.ComposeEgress))+c.workerParam(),
 		scripts.Host("server/update.sh"))
@@ -532,8 +544,9 @@ func dash(s string) string {
 // with --rcb then run in the network namespace of their browser profile's
 // proxy node. The host token comes from remote-claude-browser at rcbURL,
 // approved there by an administrator (or RCC_EGRESS_TOKEN).
-// image "" = the published one.
-func Egress(c Config, rcbURL, image string) error {
+// c.Image is the egress host's image: "" = the published one, never the
+// server image.
+func Egress(c Config, rcbURL string) error {
 	base, err := rcb.NormalizeURL(rcbURL)
 	if err != nil {
 		return err
@@ -561,7 +574,7 @@ func Egress(c Config, rcbURL, image string) error {
 	}
 	defer conn.Close()
 	fmt.Fprintf(os.Stderr, "rcc: installing the egress host on %s …\n", c.Dest)
-	out, err := conn.ElevatedInput(remote.Vars("DIR", c.InstallDir, "URL", base, "EIMAGE", image,
+	out, err := conn.ElevatedInput(remote.Vars("DIR", c.InstallDir, "URL", base, "EIMAGE", c.Image,
 		"COMPOSE_B64", remote.Base64(deploy.ComposeEgress), "COMPOSE_USER_B64", remote.Base64(deploy.ComposeUser))+c.workerParam(),
 		scripts.Host("server/egress.sh"), token+"\n")
 	if err != nil {
