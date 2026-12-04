@@ -39,7 +39,6 @@ func main() {
 	tokenFile := ""
 	flag.StringVar(&o.RCBURL, "rcb", env("RCC_EGRESS_RCB_URL", ""), "remote-claude-browser origin")
 	flag.StringVar(&tokenFile, "token-file", env("RCC_EGRESS_TOKEN_FILE", "/etc/rcc-egress/token"), "host token file")
-	flag.StringVar(&o.NodesFile, "nodes-file", env("RCC_EGRESS_NODES_FILE", ""), "static node list (testing)")
 	flag.StringVar(&o.StateDir, "state", env("RCC_EGRESS_STATE", "/var/lib/rcc-egress"), "state directory")
 	flag.StringVar(&o.UsersDir, "users", env("RCC_EGRESS_USERS", "/run/rcc-egress/users"), "per-user socket directories")
 	flag.StringVar(&o.Mihomo, "mihomo", env("RCC_EGRESS_MIHOMO", "/usr/local/bin/mihomo"), "Mihomo binary")

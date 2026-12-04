@@ -238,6 +238,18 @@ func TestResolveKeepsGrantUser(t *testing.T) {
 	}
 }
 
+// Every node comes from a grant: without remote-claude-browser the daemon
+// does not start, and a request without a grant gets no node.
+func TestGrantsOnly(t *testing.T) {
+	if err := New(Options{StateDir: t.TempDir()}).Run(context.Background()); err == nil || !strings.Contains(err.Error(), "RCC_EGRESS_RCB_URL") {
+		t.Fatalf("Run without RCB: %v", err)
+	}
+	d, _ := rcbDaemon(t)
+	if _, _, err := d.resolve(context.Background(), Request{Node: "proxy-a"}); err == nil {
+		t.Fatal("resolved a request without a grant")
+	}
+}
+
 // Refresh re-checks each runtime for the user whose grant started it.
 func TestRefreshPerUser(t *testing.T) {
 	d, stub := rcbDaemon(t)

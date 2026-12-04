@@ -23,7 +23,6 @@ import (
 type Options struct {
 	RCBURL       string        // remote-claude-browser origin
 	Token        string        // host token (rcch_…), approved by a workbench administrator
-	NodesFile    string        // static {"nodes":[…]} instead of RCB grants (testing)
 	StateDir     string        // per-runtime Mihomo dirs
 	UsersDir     string        // <UsersDir>/<user>/egress.sock, one directory per remote-cc user
 	Mihomo       string        // Mihomo binary
@@ -66,7 +65,6 @@ type Daemon struct {
 	o Options
 
 	mu       sync.Mutex
-	static   map[string]Node // NodesFile mode
 	runtimes map[runtimeKey]*nodeRuntime
 	subnets  map[string]*nodeRuntime // every runtime holding addresses: starting, serving or stopping
 	keys     map[runtimeKey]*keyLock // orders starts and stops per key
@@ -106,23 +104,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err := os.MkdirAll(d.o.StateDir, 0o700); err != nil {
 		return err
 	}
-	if d.o.NodesFile != "" {
-		b, err := os.ReadFile(d.o.NodesFile)
-		if err != nil {
-			return err
-		}
-		var v struct{ Nodes []Node }
-		if err := json.Unmarshal(b, &v); err != nil {
-			return err
-		}
-		d.static = map[string]Node{}
-		for _, n := range v.Nodes {
-			if ValidID(n.ID) {
-				d.static[n.ID] = n
-			}
-		}
-		log.Printf("serving %d static nodes from %s", len(d.static), d.o.NodesFile)
-	} else if d.o.RCBURL == "" {
+	if d.o.RCBURL == "" {
 		return errors.New("no remote-claude-browser configured (RCC_EGRESS_RCB_URL)")
 	}
 	d.cleanLeftovers()
@@ -193,15 +175,9 @@ func rcbMessage(status int, body []byte) string {
 }
 
 // resolve turns a request into its node and the remote-claude-browser user
-// whose grant it is: the static list (no user), or the grant redeemed with
-// remote-claude-browser (which checks the user may use it).
+// whose grant it is, by redeeming the grant with remote-claude-browser (which
+// checks the user may use the node). Without a grant there is no node.
 func (d *Daemon) resolve(ctx context.Context, req Request) (Node, string, error) {
-	if d.static != nil {
-		if n, ok := d.static[req.Node]; ok {
-			return n, "", nil
-		}
-		return Node{}, "", fmt.Errorf("no static node %q", req.Node)
-	}
 	if req.Grant == "" {
 		return Node{}, "", errors.New("the session has no grant from remote-claude-browser")
 	}
@@ -269,9 +245,6 @@ func (d *Daemon) running() []*nodeRuntime {
 // If the host token itself is rejected deniedLimit rounds in a row, every
 // node stops: nothing may run on a revoked approval.
 func (d *Daemon) Refresh(ctx context.Context) {
-	if d.static != nil {
-		return
-	}
 	running := d.running()
 	type answer struct {
 		status int
