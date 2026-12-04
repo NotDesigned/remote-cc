@@ -67,6 +67,16 @@ func (c *Config) open() (*remote.Conn, error) {
 	return remote.Open(c.Target)
 }
 
+// openUser is open for a command on user name, which is checked first: the
+// name becomes paths and lines on the server, so a bad one never gets there.
+// (Setup and UserAdd check it themselves, before reading key files.)
+func (c *Config) openUser(name string) (*remote.Conn, error) {
+	if err := sshconf.ValidUser(name); err != nil {
+		return nil, err
+	}
+	return c.open()
+}
+
 // workerParam is WORKER_B64: the pending-update worker (server/pending.sh)
 // for this server, which update.sh and others start in the background.
 func (c *Config) workerParam() string {
@@ -221,13 +231,10 @@ const MaxInviteTTL = 30 * 24 * time.Hour
 
 // UserInvite prints a one-time invite for an existing user.
 func UserInvite(c Config, name, alias string, ttl time.Duration) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
 	if ttl > MaxInviteTTL {
 		return fmt.Errorf("--ttl %v is too long: an invite is valid for at most %v (720h); send a new one when it expires", ttl, MaxInviteTTL)
 	}
-	conn, err := c.open()
+	conn, err := c.openUser(name)
 	if err != nil {
 		return err
 	}
@@ -259,10 +266,7 @@ func invite(conn *remote.Conn, c Config, name, alias string, ttl time.Duration) 
 
 // UserConfig prints the ssh config a user with their own key would use.
 func UserConfig(c Config, name, alias string) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	conn, err := c.open()
+	conn, err := c.openUser(name)
 	if err != nil {
 		return err
 	}
@@ -358,10 +362,7 @@ func printUsers(w io.Writer, out, dest string) {
 
 // UserRebuild recreates a user's container (data, keys and settings kept).
 func UserRebuild(c Config, name string, force bool) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	conn, err := c.open()
+	conn, err := c.openUser(name)
 	if err != nil {
 		return err
 	}
@@ -378,10 +379,7 @@ func UserRebuild(c Config, name string, force bool) error {
 
 // UserRemove revokes a user's access and removes their container.
 func UserRemove(c Config, name string, purge, force bool) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	conn, err := c.open()
+	conn, err := c.openUser(name)
 	if err != nil {
 		return err
 	}
@@ -397,10 +395,7 @@ func UserRemove(c Config, name string, purge, force bool) error {
 // Migrate converts a single-container deployment of rcc <= 0.4.0 into a
 // server whose first user is its previous owner.
 func Migrate(c Config, name, alias string, force bool) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	conn, err := c.open()
+	conn, err := c.openUser(name)
 	if err != nil {
 		return err
 	}
