@@ -10,7 +10,10 @@ import (
 	"remote-cc/internal/remote"
 )
 
-var profileRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+var (
+	profileRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	nonHostRe = regexp.MustCompile(`[^a-z0-9_-]+`) // sanitizeHost: runs a profile name leaves out
+)
 
 func validProfile(p string) bool {
 	return profileRe.MatchString(p) && p != "." && p != ".."
@@ -55,7 +58,7 @@ func sanitizeHost() string {
 	if i := strings.IndexByte(h, '.'); i > 0 {
 		h = h[:i]
 	}
-	h = regexp.MustCompile(`[^a-z0-9_-]+`).ReplaceAllString(h, "-")
+	h = nonHostRe.ReplaceAllString(h, "-")
 	h = strings.Trim(h, "-")
 	if len(h) > 40 {
 		h = h[:40]

@@ -33,8 +33,10 @@ import (
 )
 
 var (
-	aliasRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$`)
-	userRe  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	aliasRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$`)
+	userRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	ipv4Re       = regexp.MustCompile(`^[0-9.]+$`)     // DefaultAlias: an address makes no alias
+	nonCommentRe = regexp.MustCompile(`[^a-z0-9._-]+`) // EnsureKey: runs a key comment leaves out
 )
 
 // ValidAlias reports whether a is usable as an ssh alias.
@@ -53,7 +55,7 @@ func ValidUser(n string) error {
 // itself (our file is included at the top of ~/.ssh/config, so it would win).
 func DefaultAlias(host string) string {
 	h := strings.Trim(host, "[]")
-	if strings.Count(h, ":") > 1 || regexp.MustCompile(`^[0-9.]+$`).MatchString(h) {
+	if strings.Count(h, ":") > 1 || ipv4Re.MatchString(h) {
 		return "cc"
 	}
 	a := strings.ToLower(strings.SplitN(h, ".", 2)[0])
@@ -119,7 +121,7 @@ func EnsureKey(alias string) (string, error) {
 		}
 	}
 	clean := func(s string) string {
-		return strings.Trim(regexp.MustCompile(`[^a-z0-9._-]+`).ReplaceAllString(strings.ToLower(s), "-"), "-")
+		return strings.Trim(nonCommentRe.ReplaceAllString(strings.ToLower(s), "-"), "-")
 	}
 	comment := "remote-cc-" + alias
 	if h := clean(host); h != "" {
