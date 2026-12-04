@@ -146,9 +146,6 @@ func controlPathName(t Target) string {
 	return p
 }
 
-// Tmp is a private directory removed by Close.
-func (c *Conn) Tmp() string { return c.tmp }
-
 // Close removes the private temp directory. The shared connection stays up
 // for MasterPersist.
 func (c *Conn) Close() {
@@ -485,7 +482,7 @@ func (c *Conn) ElevatedInput(params, body, input string) ([]byte, error) {
 		// The script (it carries compose files, and itself again for
 		// sudo) goes as the first stdin line, not on the command line:
 		// Windows limits a command line to 32767 characters.
-		script := params + Vars("SELF_B64", Base64(inner), "HAVE_PASS", boolStr(password != "")) + body
+		script := params + Vars("SELF_B64", Base64(inner), "HAVE_PASS", Bool(password != "")) + body
 		cmd := exec.Command(c.T.SSH, append(c.args(false, nil), c.T.Dest, stdinLoader)...)
 		cmd.Stderr = os.Stderr
 		stdin := gzipBase64(script) + "\n"
@@ -558,15 +555,13 @@ func Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + 
 
 func Base64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
-func boolStr(b bool) string {
+// Bool renders b as "1"/"0" for script parameters.
+func Bool(b bool) string {
 	if b {
 		return "1"
 	}
 	return "0"
 }
-
-// Bool renders b as "1"/"0" for script parameters.
-func Bool(b bool) string { return boolStr(b) }
 
 // ParseFacts parses key=value lines (other lines are ignored).
 func ParseFacts(out []byte) map[string]string {
