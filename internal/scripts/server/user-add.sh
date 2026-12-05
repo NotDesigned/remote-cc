@@ -23,7 +23,7 @@ COMPOSE_PROJECT_NAME=rcc-$NAME
 ENV
 mkdir -p "$DATA/egress/users/$NAME"
 # rcc <= 0.4.0 ran user containers under the project name "NAME": recreate.
-proj=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "rcc-$NAME" 2>/dev/null || true)
+proj=$(compose_project "rcc-$NAME")
 if [ -n "$proj" ] && [ "$proj" != "rcc-$NAME" ]; then docker rm -f "rcc-$NAME" >/dev/null; fi
 if ! user_names | grep -qx "$NAME"; then
   { user_names; echo "$NAME"; } | replace_file "$DATA/gateway/etc/users"

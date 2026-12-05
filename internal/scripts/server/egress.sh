@@ -40,18 +40,16 @@ latest=$(docker image inspect -f '{{.Id}}' "$eimage" 2>/dev/null || true)
 recreate=1
 if [ "$old" = "$(cat "$e/token" "$e/compose.yml" "$e/.env")" ] &&
   [ "$(docker inspect -f '{{.Image}}' "$NET-egress" 2>/dev/null)" = "$latest" ] &&
-  [ "$(docker inspect -f '{{.State.Running}}' "$NET-egress" 2>/dev/null)" = true ]; then
+  running "$NET-egress"; then
   recreate=0
 fi
-cd "$e" || exit 3
 if [ "$recreate" = 1 ]; then
-  docker compose up -d --pull missing --quiet-pull --force-recreate >&2
-  rm -f update-pending
+  recreate_egress
   echo "recreated=1"
   # The daemon exits at once on a bad configuration; give it the time to.
   sleep 2
 fi
-if [ "$(docker inspect -f '{{.State.Running}}' "$NET-egress" 2>/dev/null)" != true ]; then
+if ! running "$NET-egress"; then
   docker logs --tail 20 "$NET-egress" >&2 || true
   echo "rcc: the egress container is not running" >&2; exit 4
 fi
@@ -59,7 +57,6 @@ fi
 # egress host, or an older setup mounted another dir) get it now, unless a
 # session is running there (recreating would cut it off): then it is marked
 # pending and gets it once its sessions end (see lib/docker.sh).
-egress_src() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/rcc-egress"}}{{.Source}}{{end}}{{end}}' "$1" 2>/dev/null || true; }
 attached=""; busy=""
 user_compose=$(printf '%s' "$COMPOSE_USER_B64" | base64 -d)
 for n in $(user_names); do
@@ -67,9 +64,7 @@ for n in $(user_names); do
   [ "$(egress_src "rcc-$n")" = "$want" ] && continue
   [ -d "$DIR/users/$n" ] || continue
   # .env first, even while busy: the next recreate (server update) uses it.
-  if ! grep -qxF "RCC_EGRESS_DIR=$want" "$DIR/users/$n/.env"; then
-    sed -i '/^RCC_EGRESS_DIR=/d' "$DIR/users/$n/.env"; echo "RCC_EGRESS_DIR=$want" >> "$DIR/users/$n/.env"
-  fi
+  env_set "$DIR/users/$n/.env" RCC_EGRESS_DIR "$want"
   printf '%s\n' "$user_compose" > "$DIR/users/$n/compose.yml"
   if claim_user "$n" >/dev/null; then
     recreate_user "$n" && attached="$attached $n"

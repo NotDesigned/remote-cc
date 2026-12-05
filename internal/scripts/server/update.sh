@@ -14,8 +14,6 @@ image=$(sed -n 's/^RCC_IMAGE=//p' .env)
 grep -q '^COMPOSE_PROJECT_NAME=' .env || echo "COMPOSE_PROJECT_NAME=$NET" >> .env
 users=$(user_names)
 first=$(printf '%s\n' "$users" | head -1)
-# egress_src CONTAINER: the host dir mounted at /run/rcc-egress ("" if none).
-egress_src() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/rcc-egress"}}{{.Source}}{{end}}{{end}}' "$1" 2>/dev/null || true; }
 # Fix every user's .env before deciding anything: older versions and
 # migrations left out lines, and an up-to-date server must not skip this.
 # Only the files change; running containers are left alone.
@@ -25,14 +23,10 @@ for n in $users; do
   grep -q '^RCC_NETWORK=' "users/$n/.env" || echo "RCC_NETWORK=$NET" >> "users/$n/.env"
   # The egress host serves each user only in their own dir: anything else
   # would be shared or dead.
-  if ! grep -qxF "RCC_EGRESS_DIR=$DATA/egress/users/$n" "users/$n/.env"; then
-    sed -i '/^RCC_EGRESS_DIR=/d' "users/$n/.env"; echo "RCC_EGRESS_DIR=$DATA/egress/users/$n" >> "users/$n/.env"
-  fi
+  env_set "users/$n/.env" RCC_EGRESS_DIR "$DATA/egress/users/$n"
   mkdir -p "$DATA/egress/users/$n"
   # Users run the server's image (a new one with --image).
-  if ! grep -qxF "RCC_IMAGE=$image" "users/$n/.env"; then
-    sed -i '/^RCC_IMAGE=/d' "users/$n/.env"; echo "RCC_IMAGE=$image" >> "users/$n/.env"
-  fi
+  env_set "users/$n/.env" RCC_IMAGE "$image"
 done
 # The egress host (server egress), if installed, keeps its token, URL and .env.
 ename=""
@@ -59,7 +53,6 @@ echo "before=$(docker exec "rcc-$first" claude --version 2>/dev/null | head -1)"
 docker pull -q "$image" >/dev/null 2>&1 || echo "rcc: warning: could not pull $image; comparing with the local image" >&2
 latest=$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
 gw_new=$(printf '%s' "$COMPOSE_GW_B64" | base64 -d); user_new=$(printf '%s' "$COMPOSE_USER_B64" | base64 -d)
-project() { docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$1" 2>/dev/null; }
 gw_changed=0
 { [ "$(docker inspect -f '{{.Image}}' "$GW" 2>/dev/null)" = "$latest" ] && [ "$gw_new" = "$(cat compose.yml)" ]; } || gw_changed=1
 # A user marked pending by an earlier update still needs it, even when its
@@ -67,7 +60,7 @@ gw_changed=0
 changed=""
 for n in $users; do
   { [ ! -f "users/$n/update-pending" ] && [ "$(docker inspect -f '{{.Image}}' "rcc-$n" 2>/dev/null)" = "$latest" ] &&
-    [ "$user_new" = "$(cat "users/$n/compose.yml" 2>/dev/null)" ] && [ "$(project "rcc-$n")" = "rcc-$n" ] &&
+    [ "$user_new" = "$(cat "users/$n/compose.yml" 2>/dev/null)" ] && [ "$(compose_project "rcc-$n")" = "rcc-$n" ] &&
     [ "$(egress_src "rcc-$n")" = "$DATA/egress/users/$n" ]; } || changed="$changed $n"
 done
 egress_changed=0
@@ -107,9 +100,7 @@ if [ "$egress_changed" = 1 ]; then
   busy=0
   [ "$FORCE" = 1 ] || busy=$(egress_busy)
   if [ "$busy" = 0 ]; then
-    # compose alone misses a re-pulled :latest; the image ID said it changed.
-    (cd egress && docker compose up -d --pull missing --quiet-pull --force-recreate >&2)
-    rm -f egress/update-pending
+    recreate_egress
     echo "egress=updated"
   else
     date +%s > egress/update-pending

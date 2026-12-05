@@ -95,7 +95,7 @@ claim_user() {
 # file (and the image it names) and clear its pending mark. Without FORCE,
 # only after claim_user succeeded.
 recreate_user() {
-  ru_p=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "rcc-$1" 2>/dev/null || true)
+  ru_p=$(compose_project "rcc-$1")
   if [ -n "$ru_p" ] && [ "$ru_p" != "rcc-$1" ]; then docker rm -f "rcc-$1" >/dev/null; fi   # rcc <= 0.4.0 project name
   if (cd "$DIR/users/$1" && docker compose up -d --force-recreate >&2); then
     rm -f "$DIR/users/$1/update-pending"
@@ -109,6 +109,15 @@ recreate_user() {
 mark_pending() {
   date +%s > "$DIR/users/$1/update-pending"
   docker exec "rcc-$1" touch /run/rcc-update-pending 2>/dev/null || true
+}
+
+# recreate_egress: replace the egress host with a container from its compose
+# file (compose alone misses a re-pulled :latest, hence --force-recreate)
+# and clear its pending mark. When compose fails it returns compose's status
+# and keeps the mark, so the worker tries again (and set -e stops a script).
+recreate_egress() {
+  (cd "$DIR/egress" && docker compose up -d --pull missing --quiet-pull --force-recreate >&2) &&
+    rm -f "$DIR/egress/update-pending"
 }
 
 # egress_busy: number of --rcb sessions across all users.
@@ -182,6 +191,17 @@ replace_file() {
 
 # running CONTAINER: whether it is running.
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
+
+# compose_project CONTAINER: its compose project ("" when it has none or does
+# not exist; never fails, so a missing container is no error under set -e).
+compose_project() { docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$1" 2>/dev/null || true; }
+
+# egress_src CONTAINER: the host dir mounted at /run/rcc-egress ("" if none).
+egress_src() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/rcc-egress"}}{{.Source}}{{end}}{{end}}' "$1" 2>/dev/null || true; }
+
+# env_set FILE KEY VALUE: make KEY=VALUE the one KEY line of the .env file
+# FILE (left as it is when it has that exact line). KEY is a fixed name.
+env_set() { grep -qxF "$2=$3" "$1" || { sed -i "/^$2=/d" "$1"; echo "$2=$3" >> "$1"; }; }
 
 # ensure_up CONTAINER: start it if it exists but is stopped.
 ensure_up() {
