@@ -13,7 +13,7 @@ if [ -L "$HOME/.claude" ]; then echo "home_claude=link"
 elif [ -d "$HOME/.claude" ]; then echo "home_claude=dir"
 elif [ -e "$HOME/.claude" ]; then echo "home_claude=other"
 else echo "home_claude=none"; fi
-for b in sshfs unshare nsenter mountpoint fusermount3 fusermount base64 sha256sum gzip; do
+for b in sshfs unshare nsenter mountpoint gzip; do
   p=$(command -v $b 2>/dev/null) && echo "bin_$b=$p"
 done
 [ -e /dev/fuse ] && echo "fuse=1"
