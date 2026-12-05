@@ -113,7 +113,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 - **compose 项目名**：每个容器显式使用项目名 `rcc-<用户名>`，网关使用实例的网络名；所有操作前检查同名容器是否属于本实例，从不使用 `--remove-orphans`。
 - **更新不断会话**（操作见 [deploy/README.md](../deploy/README.md#更新)）：
   - 网关不保存会话状态，主机密钥在数据目录里，重建后指纹不变；经过它的会话像普通断线一样自动连上新网关，所以 `server update` 有会话时也照样重建网关。
-  - 用户容器里有会话时不重建：新的 compose 文件和 `.env` 先写好，宿主机上记一个待更新标记（`<安装目录>/users/<用户名>/update-pending`），容器里放 `/run/rcc-update-pending`，新会话启动时提示一行。出口主机同理，只在有 `--rcb` 会话时推迟。
+  - 用户容器里有会话时不重建：新的 compose 文件和 `.env` 先写好，宿主机上记一个待更新标记（位置见 [deploy/README.md](../deploy/README.md#目录)），容器里放 `/run/rcc-update-pending`，新会话启动时提示一行。出口主机同理，只在有 `--rcb` 会话时推迟。
   - 宿主机上的后台进程（`pending-worker.sh`，有 systemd 时是临时单元 `rcc-pending-<实例名>`）每 5 秒看一次，容器里没有会话了就重建它，全部完成后退出。电脑上的 remote-cc 碰不到宿主机，所以「最后一个会话结束」和「下一个会话开始」都靠这个进程，而不是靠会话本身。
   - 竞争：会话启动（`client/session.sh`）从检查到守护进程起来之间持有容器里的 `/run/rcc-start.lock`；重建前在同一把锁下数会话，为零才写 `/run/rcc-updating`，之后启动的会话被挡回，电脑上的 remote-cc 提示一行，等新容器起来后在新容器上启动。`/run` 不随容器保留，标记随重建消失。
 
