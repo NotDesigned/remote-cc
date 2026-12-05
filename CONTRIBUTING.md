@@ -62,7 +62,7 @@ RCC=dist/rcc-linux-amd64 IMAGE=rcc-test:ci sh test/integration.sh
 `.github/workflows/ci.yml` 在每次推送和 PR 时运行：
 
 - `test`：gofmt、三个平台（linux、darwin、windows）的 `go vet`、`go test ./...`（包括文档检查）。
-- `local-side`：在真实的 Windows 和 macOS 上测试电脑一侧（Git Bash、Job Object、Claude 式的命令、转发的 git 调用）。
+- `local-side`：在真实的 Windows 和 macOS 上测试电脑一侧（Git Bash、Job Object、Claude 式的命令、转发的 git 调用、配置文件的原子写入、第一次运行时的历史档案名）。
 - `shellcheck`：所有 shell 脚本。
 - `integration`：在 runner 上构建镜像，运行端到端测试。
 
