@@ -50,6 +50,15 @@ type result struct {
 
 func call(t *testing.T, addr string, st proto.Start) result {
 	t.Helper()
+	return exchange(t, addr, st, true)
+}
+
+// exchange sends st (and, with eof, the end of stdin) and collects the
+// answer. Without eof the agent has nothing left unread when it closes:
+// for commands it refuses before reading stdin, whose unread end-of-stdin
+// frame would make the close a reset that can drop the answer.
+func exchange(t *testing.T, addr string, st proto.Start, eof bool) result {
+	t.Helper()
 	nc, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +69,9 @@ func call(t *testing.T, addr string, st proto.Start) result {
 	if err := c.WriteJSON(proto.TStart, st); err != nil {
 		t.Fatal(err)
 	}
-	c.Write(proto.TStdinEOF, nil)
+	if eof {
+		c.Write(proto.TStdinEOF, nil)
+	}
 	var r result
 	var out, errOut strings.Builder
 	for {
@@ -204,6 +215,22 @@ func TestForwardedRg(t *testing.T) {
 	t.Setenv("PATH", "")
 	if r = rg(rdir, []int{2}, "-l", "Hello", "."); r.failure != "rcc: "+proto.RgMissing {
 		t.Fatalf("failure=%q exit=%+v", r.failure, r.exit)
+	}
+}
+
+// Argv runs git or rg only. A missing git answers like a shell would (exit
+// 127), so Claude Code sees git's own failure; a missing rg is an error,
+// on which the shim searches on the server instead.
+func TestArgvOnlyGitAndRg(t *testing.T) {
+	addr := startAgent(t)
+	_, rdir := remoteDir(t)
+	if r := exchange(t, addr, proto.Start{Cwd: rdir, Argv: []string{"sh", "-c", "echo hi"}}, false); r.failure != `rcc: cannot run "sh" directly` || r.out != "" {
+		t.Fatalf("failure=%q exit=%+v stdout=%q", r.failure, r.exit, r.out)
+	}
+	t.Setenv("PATH", "")
+	r := exchange(t, addr, proto.Start{Cwd: rdir, Argv: []string{"git", "status"}}, false)
+	if r.failure != "" || r.exit.Code != 127 || !strings.HasPrefix(r.errOut, "git: not installed on the local machine") {
+		t.Fatalf("failure=%q exit=%+v stderr=%q", r.failure, r.exit, r.errOut)
 	}
 }
 

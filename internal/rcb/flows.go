@@ -77,10 +77,15 @@ func call(base, token, method, path string, in, out any) (int, error) {
 	}
 	if out != nil && len(b) > 0 {
 		if err := json.Unmarshal(b, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("unexpected answer from %s (is this a remote-claude-browser with remote-cc support?)", base)
+			return resp.StatusCode, errUnexpected(base)
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+// errUnexpected is an answer from base that is not the workbench's.
+func errUnexpected(base string) error {
+	return fmt.Errorf("unexpected answer from %s (is this a remote-claude-browser with remote-cc support?)", base)
 }
 
 // Connect asks the workbench at base for a token of kind ("client" or

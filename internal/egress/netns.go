@@ -144,14 +144,10 @@ func (r *nodeRuntime) start() error {
 	if err := os.WriteFile(filepath.Join(r.dir, "config.json"), cfg, 0o600); err != nil {
 		return err
 	}
-	for _, c := range teardownCommands(r.layout) { // leftovers of a crashed run
-		r.run(c[0], c[1:]...)
-	}
+	r.teardown() // leftovers of a crashed run
 	for _, c := range setupCommands(r.layout) {
 		if err := r.run(c[0], c[1:]...); err != nil {
-			for _, t := range teardownCommands(r.layout) {
-				r.run(t[0], t[1:]...)
-			}
+			r.teardown()
 			os.RemoveAll(r.dir)
 			return err
 		}
@@ -160,6 +156,14 @@ func (r *nodeRuntime) start() error {
 	r.cancel, r.stopped, r.ready = cancel, make(chan struct{}), make(chan struct{})
 	go r.supervise(ctx)
 	return nil
+}
+
+// teardown removes the namespace, its uplink and its NAT rule. Each step
+// runs whatever the others did: some may have nothing to remove.
+func (r *nodeRuntime) teardown() {
+	for _, c := range teardownCommands(r.layout) {
+		r.run(c[0], c[1:]...)
+	}
 }
 
 func (r *nodeRuntime) markReady(up bool) {
@@ -258,9 +262,7 @@ func (r *nodeRuntime) stop() {
 			r.cancel()
 			<-r.stopped
 		}
-		for _, c := range teardownCommands(r.layout) {
-			r.run(c[0], c[1:]...)
-		}
+		r.teardown()
 		os.RemoveAll(r.dir)
 	})
 }

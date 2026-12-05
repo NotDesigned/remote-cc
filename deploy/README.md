@@ -109,8 +109,23 @@ remote-cc server migrate --user owner root@<服务器>
 
 | 目录 | 默认 | 内容 |
 | --- | --- | --- |
-| `<安装目录>` | `/opt/remote-cc`（`internal/server/server.go`） | 网关的 compose 文件和 `.env`；`users/<用户名>/` 下每个容器的 compose 文件和 `.env`；`egress/` 下出口主机的 compose 文件、`.env` 和主机令牌 `token`（0600） |
+| `<安装目录>` | `/opt/remote-cc`（`internal/server/server.go`） | 见下表 |
 | `<数据目录>` | `/var/lib/remote-cc`（同上） | 见下表 |
+
+`<安装目录>` 里：
+
+| 路径 | 内容 |
+| --- | --- |
+| `compose.yml`、`.env` | 网关的 compose 文件和设置 |
+| `multi-user` | 多用户部署的标记；单容器部署没有它，要先迁移（见「迁移」） |
+| `users/<用户名>/` | 这个用户容器的 compose 文件和 `.env` |
+| `users/<用户名>/update-pending` | 这个用户容器在等待更新（见「更新」），重建后删除 |
+| `egress/` | 出口主机的 compose 文件、`.env` 和主机令牌 `token`（0600） |
+| `egress/update-pending` | 出口主机在等待更新，重建后删除 |
+| `pending-worker.sh` | 完成等待中的更新的后台进程 |
+| `pending-worker.log` | 没有 systemd 时，后台进程的输出 |
+| `pending-worker.lock` | 让同一时间只有一个后台进程运行 |
+| `.single-<时间>/` | `server migrate` 之前单容器部署的 compose 文件和 `.env`，迁移失败时用来恢复 |
 
 `<数据目录>` 里：
 

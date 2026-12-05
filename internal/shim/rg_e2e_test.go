@@ -233,6 +233,12 @@ func TestRgShimEndToEnd(t *testing.T) {
 	check("outside the project", root, false, "-l", "NeedleFunc", t.TempDir())
 	check("version", root, false, "--version")
 
+	// A unreachable: the search runs here, and nothing about A shows.
+	env := e.env
+	e.env = append(append([]string(nil), env...), EnvSock+"=unix:"+filepath.Join(t.TempDir(), "s"))
+	check("A unreachable", root, false, claudeGrep...)
+	e.env = env
+
 	// No rg on A: the search runs here, and later ones do not ask A again.
 	t.Setenv("PATH", "/nonexistent")
 	check("no rg on A", root, false, claudeGrep...)

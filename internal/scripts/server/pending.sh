@@ -12,7 +12,6 @@ if command -v flock >/dev/null; then
   flock -n 8 || exit 0   # another worker runs
 fi
 say() { echo "$(date '+%F %T') $*"; }
-EVERY=${EVERY:-5}
 while :; do
   failed=0
   for n in $(user_names); do
@@ -25,8 +24,8 @@ while :; do
   done
   if [ -f egress/update-pending ]; then
     if [ "$(egress_busy)" = 0 ]; then
-      if (cd egress && docker compose up -d --pull missing --quiet-pull --force-recreate >&2); then
-        rm -f egress/update-pending; say "egress host: updated"
+      if recreate_egress; then
+        say "egress host: updated"
       else
         say "egress host: recreating failed; will retry"; failed=1
       fi
@@ -34,5 +33,5 @@ while :; do
   fi
   # Done once nothing is pending any more (busy ones and failures are).
   any_pending || exit 0
-  if [ "$failed" = 1 ]; then sleep 60; else sleep "$EVERY"; fi
+  if [ "$failed" = 1 ]; then sleep 60; else sleep 5; fi
 done

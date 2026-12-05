@@ -12,13 +12,16 @@ import (
 
 // fakeDocker answers the docker calls of the server scripts from files in
 // $FAKE/c/<container>/<field> and $FAKE/img/<image>, and logs every
-// "compose up" with its directory to $FAKE/compose.log.
+// "compose up" with its directory to $FAKE/compose.log. While
+// $FAKE/compose-fails exists, compose up fails with status 7.
 const fakeDocker = `#!/bin/sh
 st="$FAKE/c"
 case "$1" in
 compose)
   [ "$2" = version ] && exit 0
-  echo "$(pwd) $*" >> "$FAKE/compose.log"; exit 0 ;;
+  echo "$(pwd) $*" >> "$FAKE/compose.log"
+  [ ! -f "$FAKE/compose-fails" ] || exit 7
+  exit 0 ;;
 inspect)
   if [ "$2" = -f ]; then f=$3; c=$4; else f=""; c=$2; fi
   [ -d "$st/$c" ] || exit 1

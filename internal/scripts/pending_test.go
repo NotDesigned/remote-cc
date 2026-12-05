@@ -165,6 +165,60 @@ func TestPendingWorker(t *testing.T) {
 	}
 }
 
+// A failed recreate of the egress host keeps its pending mark: server
+// update and server egress stop with compose's status (set -e), and the
+// worker tries again later.
+func TestEgressRecreateFailureKeepsMark(t *testing.T) {
+	h := newFakeHost(t, "alice")
+	egressHost(t, h, "sha:e2") // a newer image than the container's
+	mark := filepath.Join(h.dir, "egress/update-pending")
+	h.write(mark, "1\n")
+	h.write(filepath.Join(h.fake, "compose-fails"), "")
+	status := func(err error) int {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return ee.ExitCode()
+		}
+		return 0
+	}
+	out, err := h.run("server/update.sh", "", updateParams()...)
+	if status(err) != 7 || strings.Contains(out, "egress=updated") || !strings.Contains(h.composeLog(), "egress compose up") {
+		t.Fatalf("update: exit %d %q / %q", status(err), out, h.composeLog())
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Fatal("update dropped the mark of a failed recreate")
+	}
+	out, err = h.run("server/egress.sh", "rcch_new\n", egressParams()...)
+	if status(err) != 7 || strings.Contains(out, "recreated=1") {
+		t.Fatalf("egress: exit %d %q", status(err), out)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Fatal("server egress dropped the mark of a failed recreate")
+	}
+	// The worker: one failed round, then a wait of 60s (cut short here).
+	h.write(filepath.Join(h.bin, "sleep"), "#!/bin/sh\necho \"$1\" >> \"$FAKE/sleep.log\"\nkill $PPID\n")
+	os.Chmod(filepath.Join(h.bin, "sleep"), 0o755)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", Join("lib/docker.sh", "server/pending.sh"))
+	cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "FAKE="+h.fake, "DIR="+h.dir)
+	wout, _ := cmd.CombinedOutput()
+	if !strings.Contains(string(wout), "egress host: recreating failed; will retry") || h.read(filepath.Join(h.fake, "sleep.log")) != "60\n" {
+		t.Fatalf("worker: %s / sleeps %q", wout, h.read(filepath.Join(h.fake, "sleep.log")))
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Fatal("the worker dropped the mark of a failed recreate")
+	}
+	// Once compose works, the next recreate clears it.
+	os.Remove(filepath.Join(h.fake, "compose-fails"))
+	os.Remove(filepath.Join(h.bin, "sleep"))
+	if out, err := h.run("server/egress.sh", "rcch_new\n", egressParams()...); err != nil || !strings.Contains(out, "recreated=1") {
+		t.Fatalf("egress: %v %q", err, out)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("mark left after a successful recreate")
+	}
+}
+
 func TestUserListShowsPending(t *testing.T) {
 	h := newFakeHost(t, "alice", "bob")
 	h.write(filepath.Join(h.dir, "users/alice/update-pending"), "1\n")

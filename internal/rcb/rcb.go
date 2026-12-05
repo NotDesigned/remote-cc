@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -174,28 +173,24 @@ func noDowngrade(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// Profiles lists the profiles the link's user owns.
+// Profiles lists the profiles the link's user owns. `rcb login` relies on it
+// to tell a workbench from any other server, so it is stricter than call:
+// only a 200 with a JSON body is an answer, and a refusal never shows the
+// server's own message.
 func Profiles(l Link) ([]Profile, error) {
-	req, err := http.NewRequest("GET", l.URL+"/api/remote-cc/v1/profiles", nil)
-	if err != nil {
+	var body json.RawMessage
+	status, err := call(l.URL, l.Token, "GET", "/api/remote-cc/v1/profiles", nil, &body)
+	switch {
+	case status == http.StatusUnauthorized:
+		return nil, errors.New("remote-claude-browser rejected the token (revoked, or its user is disabled); run rcb login again")
+	case status != 0 && status != http.StatusOK:
+		return nil, fmt.Errorf("remote-claude-browser answered HTTP %d", status)
+	case err != nil: // unreachable, or a 200 that is no JSON
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+l.Token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("remote-claude-browser at %s: %w", l.URL, err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized:
-		return nil, errors.New("remote-claude-browser rejected the token (revoked, or its user is disabled); run rcb login again")
-	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("remote-claude-browser answered HTTP %d", resp.StatusCode)
-	}
 	var v struct{ Profiles []Profile }
-	if err := json.Unmarshal(body, &v); err != nil {
-		return nil, fmt.Errorf("unexpected answer from %s (is this a remote-claude-browser with remote-cc support?)", l.URL)
+	if err := json.Unmarshal(body, &v); err != nil { // also an empty body
+		return nil, errUnexpected(l.URL)
 	}
 	return v.Profiles, nil
 }

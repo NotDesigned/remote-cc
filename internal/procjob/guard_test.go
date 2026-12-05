@@ -12,7 +12,7 @@ import (
 // Started as `<this test binary> __rcc_guard`, the process is a guard (not
 // another test run) and ends when its pipe closes.
 func TestTestBinaryRunsAsGuard(t *testing.T) {
-	cmd := exec.Command(os.Args[0], GuardArg)
+	cmd := exec.Command(os.Args[0], guardArg)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

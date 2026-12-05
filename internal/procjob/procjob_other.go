@@ -23,13 +23,16 @@ var (
 	err   error
 )
 
+// guardArg is the hidden argument that makes a process the guard.
+const guardArg = "__rcc_guard"
+
 // A process started as `<exe> __rcc_guard` is a guard whatever the
-// executable is. killOnExit starts os.Executable(), which in tests is the
-// test binary: without this it would run the tests again, which start
-// another guard, and so on.
+// executable is, before main runs. killOnExit starts os.Executable(), which
+// in tests is the test binary: without this it would run the tests again,
+// which start another guard, and so on.
 func init() {
-	if len(os.Args) == 2 && os.Args[1] == GuardArg {
-		RunGuard()
+	if len(os.Args) == 2 && os.Args[1] == guardArg {
+		runGuard()
 		os.Exit(0)
 	}
 }
@@ -46,7 +49,7 @@ func killOnExit() error {
 			err = e
 			return
 		}
-		cmd := exec.Command(exe, GuardArg)
+		cmd := exec.Command(exe, guardArg)
 		cmd.Stdin = r
 		// Own session: not hit by the terminal's SIGHUP/SIGINT, not part of
 		// rcc's process group.
@@ -87,8 +90,8 @@ func safeTempDir(dir string) bool {
 	return filepath.Dir(dir) == filepath.Clean(os.TempDir()) && strings.HasPrefix(filepath.Base(dir), "rcc-")
 }
 
-// RunGuard is the guard process main loop (Unix only).
-func RunGuard() {
+// runGuard is the guard process main loop.
+func runGuard() {
 	signal.Ignore(syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGPIPE, syscall.SIGQUIT)
 
 	var gmu sync.Mutex

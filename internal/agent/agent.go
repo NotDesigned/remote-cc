@@ -143,37 +143,32 @@ func (a *Agent) handle(nc net.Conn) {
 
 func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, error) {
 	var cmd *exec.Cmd
-	var flush func() error
-	stdout := io.Writer(proto.ChunkWriter{C: c, T: proto.TStdout})
-	if len(st.Argv) > 0 && st.Argv[0] == "rg" {
-		r, err := rgCommand(st.Argv[1:], st.Paths)
-		if err != nil {
+	var err error
+	switch {
+	case len(st.Argv) == 0:
+		cmd = exec.Command(a.shell, "-c", wrapScript(st.Cmd))
+	case st.Argv[0] == "rg":
+		if cmd, err = rgCommand(st.Argv[1:], st.Paths); err != nil {
 			// The shim then searches on the server instead.
 			return nil, errors.New(proto.RgMissing)
 		}
-		cmd = r
-		if runtime.GOOS == "windows" {
-			dw := &driveWriter{w: stdout, json: true}
-			stdout, flush = dw, dw.Flush
-		}
-		st.Cmd = strings.Join(st.Argv, " ") // for the log
-	} else if len(st.Argv) > 0 {
-		if st.Argv[0] != "git" {
-			return nil, fmt.Errorf("cannot run %q directly", st.Argv[0])
-		}
-		g, err := gitCommand(st.Argv[1:])
-		if err != nil {
+	case st.Argv[0] == "git":
+		if cmd, err = gitCommand(st.Argv[1:]); err != nil {
 			c.Write(proto.TStderr, []byte("git: not installed on the local machine (rcc runs Claude Code's git commands there)\n"))
 			return &proto.Exit{Code: 127}, nil
 		}
-		cmd = g
+	default:
+		return nil, fmt.Errorf("cannot run %q directly", st.Argv[0])
+	}
+	var stdout io.Writer = proto.ChunkWriter{C: c, T: proto.TStdout}
+	var flush func() error
+	if len(st.Argv) > 0 {
+		st.Cmd = strings.Join(st.Argv, " ") // for the log
 		if runtime.GOOS == "windows" {
-			dw := &driveWriter{w: stdout}
+			// The output's C:/… paths go back to the server's /c/… form.
+			dw := &driveWriter{w: stdout, json: st.Argv[0] == "rg"}
 			stdout, flush = dw, dw.Flush
 		}
-		st.Cmd = strings.Join(st.Argv, " ") // for the log
-	} else {
-		cmd = exec.Command(a.shell, "-c", wrapScript(st.Cmd))
 	}
 	cmd.Dir = dir
 	cmd.Env = mergeEnv(os.Environ(), st.Env)
@@ -330,5 +325,3 @@ func findGitBash() (string, error) {
 	}
 	return "", errors.New("Git Bash not found; install Git for Windows or set RCC_SHELL to a bash.exe")
 }
-
-var _ io.Writer = proto.ChunkWriter{}
