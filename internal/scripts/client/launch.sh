@@ -6,13 +6,14 @@
 : "${R:?}" "${RUN:?}" "${CACHE:?}" "${SHIM_SHA:?}" "${CLAUDE:?}"
 pid=$(cat "$RUN/pid")
 RCC_TOKEN=$(cat "$RUN/token")
-export RCC_SOCK="unix:$RUN/s" RCC_TOKEN CLAUDE_CODE_SHELL_PREFIX="$CACHE/shims/$SHIM_SHA/rcc-shim"
+# RCC_ROOT is the project, for the rg and git shims.
+export RCC_SOCK="unix:$RUN/s" RCC_TOKEN RCC_ROOT="$R" CLAUDE_CODE_SHELL_PREFIX="$CACHE/shims/$SHIM_SHA/rcc-shim"
 # Grep and Glob take rg from PATH: rg/rg searches the project on the computer.
 RCC_REAL_RG=$(command -v rg || true)
-export RCC_ROOT="$R" RCC_REAL_RG USE_BUILTIN_RIPGREP=0 PATH="$CACHE/shims/$SHIM_SHA/rg:$PATH"
+export RCC_REAL_RG USE_BUILTIN_RIPGREP=0 PATH="$CACHE/shims/$SHIM_SHA/rg:$PATH"
 if [ "${LOCAL_GIT:-1}" = 1 ]; then
   RCC_REAL_GIT=$(command -v git || true)
-  export RCC_ROOT="$R" RCC_REAL_GIT PATH="$CACHE/shims/$SHIM_SHA/bin:$PATH"
+  export RCC_REAL_GIT PATH="$CACHE/shims/$SHIM_SHA/bin:$PATH"
 fi
 rcb_guard
 account_env
@@ -21,9 +22,9 @@ account_env
 if [ -n "${RCB_NODE:-}" ]; then
   # Claude runs inside the profile's node namespace: its only way out is the node.
   rcb_env "$RUN/resolv.conf"
-  # shellcheck disable=SC2016 # $1 expands in the inner shell
-  exec nsenter -t "$pid" -m -- sh -c 'cd "$1" && shift && exec "$@"' sh "$R" \
-    "$CACHE/shims/$SHIM_SHA/rcc-shim" __rcc-netexec -- "$CLAUDE" "$@"
+  set -- "$CACHE/shims/$SHIM_SHA/rcc-shim" __rcc-netexec -- "$CLAUDE" "$@"
+else
+  set -- "$CLAUDE" "$@"
 fi
 # shellcheck disable=SC2016 # $1 expands in the inner shell
-exec nsenter -t "$pid" -m -- sh -c 'cd "$1" && shift && exec "$@"' sh "$R" "$CLAUDE" "$@"
+exec nsenter -t "$pid" -m -- sh -c 'cd "$1" && shift && exec "$@"' sh "$R" "$@"
