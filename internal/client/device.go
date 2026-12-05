@@ -195,8 +195,7 @@ func DeviceRemove(alias, which string, force bool) error {
 		if k.mine {
 			// The shared connection authenticated with this key: end it,
 			// or access would last as long as it does.
-			remote.StopMaster(remote.Target{Dest: alias})
-			remote.StopMaster(remote.Target{Dest: alias + "-gw"})
+			sshconf.StopMasters(alias)
 		}
 	}
 	return nil

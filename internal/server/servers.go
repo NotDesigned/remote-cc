@@ -14,16 +14,16 @@ import (
 	"remote-cc/internal/remote"
 )
 
-// Known is a server this machine administers: the Docker host as reached
+// knownServer is a server this machine administers: the Docker host as reached
 // for admin commands (server setup, server update, …). It is remembered so
 // that `server update --all` can visit every one.
-type Known struct {
+type knownServer struct {
 	Dest       string   `json:"dest"`
 	Args       []string `json:"args,omitempty"` // ssh options given on the command line
 	InstallDir string   `json:"install_dir"`
 }
 
-func (k Known) key() string { return k.Dest + "|" + k.InstallDir }
+func (k knownServer) key() string { return k.Dest + "|" + k.InstallDir }
 
 func knownPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -34,8 +34,8 @@ func knownPath() (string, error) {
 	return filepath.Join(d, "servers.json"), os.MkdirAll(d, 0o700)
 }
 
-// KnownServers lists the remembered servers.
-func KnownServers() ([]Known, error) {
+// loadKnown lists the remembered servers.
+func loadKnown() ([]knownServer, error) {
 	p, err := knownPath()
 	if err != nil {
 		return nil, err
@@ -47,14 +47,14 @@ func KnownServers() ([]Known, error) {
 	if err != nil {
 		return nil, err
 	}
-	var ks []Known
+	var ks []knownServer
 	if err := json.Unmarshal(b, &ks); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 	return ks, nil
 }
 
-func saveKnown(ks []Known) error {
+func saveKnown(ks []knownServer) error {
 	p, err := knownPath()
 	if err != nil {
 		return err
@@ -65,7 +65,7 @@ func saveKnown(ks []Known) error {
 
 // updateKnown changes the remembered servers under a lock, so two admin
 // commands at once never lose each other's change.
-func updateKnown(fn func([]Known) []Known) error {
+func updateKnown(fn func([]knownServer) []knownServer) error {
 	p, err := knownPath()
 	if err != nil {
 		return err
@@ -75,7 +75,7 @@ func updateKnown(fn func([]Known) []Known) error {
 		return err
 	}
 	defer unlock()
-	ks, err := KnownServers()
+	ks, err := loadKnown()
 	if err != nil {
 		return err
 	}
@@ -84,9 +84,9 @@ func updateKnown(fn func([]Known) []Known) error {
 
 // remember records c as a known server (best effort: a failure only warns).
 func remember(c Config) {
-	k := Known{Dest: c.Dest, Args: c.Args, InstallDir: c.InstallDir}
-	err := updateKnown(func(ks []Known) []Known {
-		ks = slices.DeleteFunc(ks, func(x Known) bool { return x.key() == k.key() })
+	k := knownServer{Dest: c.Dest, Args: c.Args, InstallDir: c.InstallDir}
+	err := updateKnown(func(ks []knownServer) []knownServer {
+		ks = slices.DeleteFunc(ks, func(x knownServer) bool { return x.key() == k.key() })
 		return append(ks, k)
 	})
 	if err != nil {
@@ -98,9 +98,9 @@ func remember(c Config) {
 // dir, if given). It reports how many were dropped.
 func Forget(dest, installDir string) (int, error) {
 	dropped := 0
-	err := updateKnown(func(ks []Known) []Known {
+	err := updateKnown(func(ks []knownServer) []knownServer {
 		n := len(ks)
-		ks = slices.DeleteFunc(ks, func(x Known) bool {
+		ks = slices.DeleteFunc(ks, func(x knownServer) bool {
 			return x.Dest == dest && (installDir == "" || x.InstallDir == installDir)
 		})
 		dropped = n - len(ks)
@@ -111,12 +111,12 @@ func Forget(dest, installDir string) (int, error) {
 
 // ListKnown prints the remembered servers.
 func ListKnown() error {
-	ks, err := KnownServers()
+	ks, err := loadKnown()
 	if err != nil {
 		return err
 	}
 	if len(ks) == 0 {
-		fmt.Printf("no servers remembered yet; server setup, server update and server migrate add them\n")
+		fmt.Println("no servers remembered yet; server setup, server init, server update and server migrate add them")
 		return nil
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
@@ -128,17 +128,17 @@ func ListKnown() error {
 }
 
 // UpdateAll runs Update on every remembered server, one after another, and
-// reports each outcome. base supplies -v and similar settings.
-func UpdateAll(base Config, image string, force bool) error {
-	ks, err := KnownServers()
+// reports each outcome. base supplies -v, --image and similar settings.
+func UpdateAll(base Config, force bool) error {
+	ks, err := loadKnown()
 	if err != nil {
 		return err
 	}
 	if len(ks) == 0 {
-		return fmt.Errorf("no servers remembered yet: run `%s server update SERVER` once for each (server setup and server migrate also remember them)", remote.Prog)
+		return fmt.Errorf("no servers remembered yet: run `%s server update SERVER` once for each (server setup, server init and server migrate also remember them)", remote.Prog)
 	}
 	type outcome struct {
-		k   Known
+		k   knownServer
 		err error
 	}
 	var res []outcome
@@ -147,7 +147,7 @@ func UpdateAll(base Config, image string, force bool) error {
 		c := base
 		c.Target = remote.Target{SSH: base.SSH, Args: k.Args, Dest: k.Dest, Verbose: base.Verbose}
 		c.InstallDir = k.InstallDir
-		err := Update(c, image, force)
+		err := Update(c, force)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "rcc:", err)
 		}
@@ -161,13 +161,13 @@ func UpdateAll(base Config, image string, force bool) error {
 			st, failed = "FAILED: "+firstLine(r.err.Error()), failed+1
 		}
 		name := r.k.Dest
-		if r.k.InstallDir != "/opt/remote-cc" {
+		if r.k.InstallDir != defaultInstallDir {
 			name += " " + r.k.InstallDir
 		}
 		fmt.Printf("  %-40s %s\n", name, st)
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d of %d servers failed (servers with active sessions are skipped unless --force)", failed, len(res))
+		return fmt.Errorf("%d of %d servers failed", failed, len(res))
 	}
 	return nil
 }

@@ -15,7 +15,7 @@ import (
 func TestResolveAccountDefaultsToMachine(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
-	machine, err := MachineProfile()
+	machine, err := machineProfile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +73,40 @@ func TestResolveAccountRCB(t *testing.T) {
 	s = &session{cfg: Config{Account: "rcb-p-1"}, facts: facts, conn: &remote.Conn{}}
 	if err := s.resolveAccount(); err == nil {
 		t.Fatal("rcb account without --rcb accepted")
+	}
+}
+
+func TestPinAccount(t *testing.T) {
+	t.Setenv("RCC_ACCOUNT", "work")
+	p := &rcb.Profile{ID: "p-1"}
+	// --rcb: the profile's account, RCC_ACCOUNT ignored.
+	c := Config{RCB: p}
+	if err := c.PinAccount(); err != nil || c.Account != "rcb-p-1" {
+		t.Errorf("rcb: %q %v", c.Account, err)
+	}
+	c = Config{RCB: p, Account: "rcb-p-1"}
+	if err := c.PinAccount(); err != nil || c.Account != "rcb-p-1" {
+		t.Errorf("rcb, same --account: %q %v", c.Account, err)
+	}
+	c = Config{RCB: p, Account: "default"}
+	if err := c.PinAccount(); err == nil || err.Error() != "--rcb p-1 uses account rcb-p-1; drop --account default" {
+		t.Errorf("rcb with another --account: %v", err)
+	}
+	// Without --rcb: --account, else RCC_ACCOUNT.
+	c = Config{}
+	if c.PinAccount(); c.Account != "work" {
+		t.Errorf("env: %q", c.Account)
+	}
+	c = Config{Account: "home"}
+	if c.PinAccount(); c.Account != "home" {
+		t.Errorf("flag: %q", c.Account)
+	}
+	// resolveAccount applies the --rcb rule only: RCC_ACCOUNT is the caller's.
+	s := &session{cfg: Config{}, facts: map[string]string{"home": "/root", "cfgdir": "/root/.claude"}, conn: &remote.Conn{}}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	if err := s.resolveAccount(); err != nil || s.cfg.Account == "work" || !s.autoAccount {
+		t.Errorf("resolveAccount read RCC_ACCOUNT: %q %v", s.cfg.Account, err)
 	}
 }
 
@@ -171,5 +205,18 @@ func TestStatusEmail(t *testing.T) {
 	}
 	if _, ok := statusEmail([]byte("error: not found")); ok {
 		t.Error("no status read as one")
+	}
+}
+
+// The server-side paths client/upload.sh and launch.sh use, from the
+// current probe's home (account commands never run check).
+func TestCachePaths(t *testing.T) {
+	s := &session{facts: map[string]string{"home": "/root"}}
+	if s.cacheDir() != "/root/.cache/rcc" || s.shimPath("abc") != "/root/.cache/rcc/shims/abc/rcc-shim" {
+		t.Fatalf("%q %q", s.cacheDir(), s.shimPath("abc"))
+	}
+	s.facts = map[string]string{"home": "/home/u"} // reprobe
+	if s.shimPath("abc") != "/home/u/.cache/rcc/shims/abc/rcc-shim" {
+		t.Fatalf("after reprobe: %q", s.shimPath("abc"))
 	}
 }

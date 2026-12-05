@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 
 	"remote-cc/internal/atomicfile"
-	"remote-cc/internal/sshconf"
 )
 
 // Use is what `rcb use` remembers for a project directory.
@@ -100,6 +99,3 @@ func Lookup(dir string) (Use, string, bool) {
 		d = parent
 	}
 }
-
-// Servers lists the HOSTs this machine has (see sshconf.Aliases).
-func Servers() []string { return sshconf.Aliases() }

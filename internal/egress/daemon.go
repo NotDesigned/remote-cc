@@ -42,6 +42,14 @@ type Reply struct {
 	DNS   string `json:"dns,omitempty"`
 }
 
+// The defaults for Options (rcc-egress's flags start from them too;
+// deploy/compose.egress.yml repeats the node limits).
+const (
+	DefaultRefresh     = 5 * time.Minute
+	DefaultMaxRuntimes = 64
+	DefaultMaxPerUser  = 8
+)
+
 // Options configure the daemon.
 type Options struct {
 	RCBURL       string        // remote-claude-browser origin
@@ -51,9 +59,9 @@ type Options struct {
 	UsersDir     string        // <UsersDir>/<user>/egress.sock, one directory per remote-cc user
 	Mihomo       string        // Mihomo binary
 	BootstrapDNS string        // resolves node hostnames; default 1.1.1.1
-	RefreshEvery time.Duration // re-check running nodes with RCB; default 5m
-	MaxRuntimes  int           // namespaces (each with a Mihomo) at once; default 64
-	MaxPerUser   int           // of them per remote-cc user; default 8
+	RefreshEvery time.Duration // re-check running nodes with RCB; 0 = DefaultRefresh
+	MaxRuntimes  int           // namespaces (each with a Mihomo) at once; <= 0 = DefaultMaxRuntimes
+	MaxPerUser   int           // of them per remote-cc user; <= 0 = DefaultMaxPerUser
 	Run          Runner        // default: exec
 	Spawn        Spawner       // starts Mihomo in a namespace; default: ip netns exec
 	HTTP         *http.Client
@@ -125,13 +133,13 @@ type Daemon struct {
 
 func New(o Options) *Daemon {
 	if o.RefreshEvery == 0 {
-		o.RefreshEvery = 5 * time.Minute
+		o.RefreshEvery = DefaultRefresh
 	}
 	if o.MaxRuntimes <= 0 {
-		o.MaxRuntimes = 64
+		o.MaxRuntimes = DefaultMaxRuntimes
 	}
 	if o.MaxPerUser <= 0 {
-		o.MaxPerUser = 8
+		o.MaxPerUser = DefaultMaxPerUser
 	}
 	if o.Run == nil {
 		o.Run = execRunner

@@ -28,8 +28,8 @@ var (
 	jumpRe = regexp.MustCompile(`^[A-Za-z0-9_.@:\[\],+-]{1,255}$`)
 )
 
-// ValidHost checks a host name or IP address (IPv6 without brackets).
-func ValidHost(h string) error {
+// validHost checks a host name or IP address (IPv6 without brackets).
+func validHost(h string) error {
 	if ip := net.ParseIP(h); ip != nil && !strings.Contains(h, "%") {
 		return nil
 	}
@@ -60,9 +60,9 @@ var hostKeyTypes = map[string]bool{
 	ssh.KeyAlgoED25519: true, ssh.KeyAlgoECDSA256: true, ssh.KeyAlgoECDSA384: true, ssh.KeyAlgoECDSA521: true, ssh.KeyAlgoRSA: true,
 }
 
-// HostKey parses a host key "type base64" (a comment after it is dropped)
+// checkHostKey parses a host key "type base64" (a comment after it is dropped)
 // and returns it in that form. Certificates and other key types fail.
-func HostKey(s string) (string, error) {
+func checkHostKey(s string) (string, error) {
 	f := strings.Fields(s)
 	if strings.ContainsAny(s, "\r\n\x00") || len(f) < 2 || len(f) > 3 || !hostKeyTypes[f[0]] {
 		return "", errors.New("not a host key")
@@ -86,7 +86,7 @@ func (s Server) validate() error {
 	if err := ValidUser(s.User); err != nil {
 		return err
 	}
-	if err := ValidHost(s.Host); err != nil {
+	if err := validHost(s.Host); err != nil {
 		return err
 	}
 	if err := validPort(s.Port); err != nil {
@@ -98,17 +98,17 @@ func (s Server) validate() error {
 	return nil
 }
 
-// Check validates every field of an invite and puts its host keys in
+// check validates every field of an invite and puts its host keys in
 // canonical form. An invite is data from someone else: nothing in it may
 // reach a config file or a file name unchecked.
-func (iv *Invite) Check() error {
+func (iv *Invite) check() error {
 	if iv.V != 1 {
 		return errors.New("unsupported invite version (update remote-cc)")
 	}
 	if err := ValidUser(iv.User); err != nil {
 		return err
 	}
-	if err := ValidHost(iv.Host); err != nil {
+	if err := validHost(iv.Host); err != nil {
 		return err
 	}
 	if err := validPort(iv.Port); err != nil {
@@ -124,10 +124,10 @@ func (iv *Invite) Check() error {
 		return errors.New("invalid expiry time")
 	}
 	var err error
-	if iv.GwKey, err = HostKey(iv.GwKey); err != nil {
+	if iv.GwKey, err = checkHostKey(iv.GwKey); err != nil {
 		return fmt.Errorf("the gateway's host key: %w", err)
 	}
-	if iv.UserKey, err = HostKey(iv.UserKey); err != nil {
+	if iv.UserKey, err = checkHostKey(iv.UserKey); err != nil {
 		return fmt.Errorf("the container's host key: %w", err)
 	}
 	return checkPrivateKey(iv.Key)

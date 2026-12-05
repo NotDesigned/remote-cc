@@ -5,8 +5,9 @@
 // function that runs it. Dispatch, option parsing, per-command usage and the
 // help listing all come from that table, so a command is added (or changed)
 // in one place. The command files are grouped by audience: session.go (a
-// Claude Code session and its accounts), local.go (this machine: devices,
-// device, update), rcb.go (remote-claude-browser), server.go (admin).
+// Claude Code session, doctor and the account commands), local.go (this
+// machine: host list, device …, version, update, serve, shim), rcb.go
+// (remote-claude-browser), server.go (admin).
 package cli
 
 import (
@@ -57,7 +58,6 @@ func (c *command) synopsis() string {
 // invocation is a parsed command line.
 type invocation struct {
 	cmd     *command
-	name    string        // the name it was called by
 	target  remote.Target // ssh options and -v (Dest left for the command)
 	pos     []string      // positional arguments
 	after   []string      // everything after "--"
@@ -191,6 +191,9 @@ const (
 		"that only one profile has."
 	sshHelp = "ssh options: -p PORT -i KEY -J JUMP -o OPT -F CONFIG -l USER -4 -6 -A -C -q;\n" +
 		"-v, -vv, -vvv, -vvvv: verbose; extra v's make ssh verbose too"
+	// accountEnv: the commands that pick a Claude account (pinAccount).
+	accountEnv = "RCC_ACCOUNT=NAME: the default --account (does not apply with --rcb)."
+	repoEnv    = "RCC_REPO=owner/name: releases from a fork."
 )
 
 // commandTable is every command, in help order. The session (no name) comes
@@ -209,7 +212,7 @@ func commandTable() []*command {
 		"directory set up with rcb use (its profile and server)." + profileHelp
 	account := func(action, args, summary string, flags ...string) *command {
 		return &command{name: "account " + action, args: args, group: gLocal, ssh: true,
-			summary: summary, help: hostHelp + rcbHost + "\n--claude PATH: claude in the container.\n" + sshHelp,
+			summary: summary, help: hostHelp + rcbHost + "\n--claude PATH: claude in the container.\n" + accountEnv + "\n" + sshHelp,
 			flags: append([]string{"--account", "--claude", "--rcb"}, flags...), nargs: [2]int{0, 1}, run: runAccount(action)}
 	}
 	const acctArgs = "[--account NAME | --rcb PROFILE] HOST"
@@ -227,6 +230,10 @@ options:
                          in the container instead of here
 Arguments after -- go to claude.
 With no HOST, the profile and server set for this directory (rcb use) apply.
+environment:
+  RCC_ACCOUNT=NAME       the default --account (does not apply with --rcb)
+  RCC_PROMPT=0           same as --no-prompt
+  RCC_SHELL=PATH         the bash that runs commands here
 ` + strings.TrimPrefix(profileHelp, "\n") + "\n" + sshHelp,
 			flags: []string{"--claude", "--profile", "--account", "--rcb", "--no-prompt", "--no-is-sandbox", "--remote-git"},
 			nargs: [2]int{0, 2}, run: runSession},
@@ -234,7 +241,7 @@ With no HOST, the profile and server set for this directory (rcb use) apply.
 		{name: "doctor", args: "[--account NAME | --rcb PROFILE] HOST [DIR]", group: gSession, ssh: true,
 			summary: "where a session's parts run; hook and statusLine commands that name server paths",
 			help: hostHelp + rcbHost + "\nDIR (default .): the project whose .claude/settings*.json are checked too.\n" +
-				"--claude PATH: claude in the container.\n" + sshHelp,
+				"--claude PATH: claude in the container.\n" + accountEnv + "\n" + sshHelp,
 			flags: []string{"--account", "--claude", "--rcb"}, nargs: [2]int{0, 2}, run: runDoctor},
 		{name: "host list", group: gLocal, summary: "the HOSTs on this computer (server setup and device join add them)",
 			help: hostHelp, nargs: [2]int{0, 0}, run: runHostList},
@@ -254,12 +261,12 @@ With no HOST, the profile and server set for this directory (rcb use) apply.
 		{name: "device remove", args: "[--force] HOST DEVICE", group: gLocal, summary: "remove a device (key comment or fingerprint)", help: hostHelp,
 			flags: []string{"--force"}, nargs: [2]int{2, 2}, run: runDeviceRemove},
 		{name: "update", args: "[--check] [--force] [--version vX.Y.Z]", group: gLocal, summary: "replace this program with a release",
-			flags: []string{"--check", "--force", "--version"}, nargs: [2]int{0, 0}, run: runUpdate},
+			help: repoEnv, flags: []string{"--check", "--force", "--version"}, nargs: [2]int{0, 0}, run: runUpdate},
 		{name: "version", args: "[--check]", group: gLocal, summary: "this program's version (--check: and the latest)",
-			flags: []string{"--check"}, nargs: [2]int{0, 0}, noJob: true, run: runVersion},
+			help: repoEnv, flags: []string{"--check"}, nargs: [2]int{0, 0}, noJob: true, run: runVersion},
 
 		{name: "rcb login", args: "URL", group: gRCB, summary: "link this machine (approve it in the workbench)",
-			nargs: [2]int{1, 1}, run: runRCBLogin},
+			help: "RCC_RCB_TOKEN: use this client token instead of approving.", nargs: [2]int{1, 1}, run: runRCBLogin},
 		{name: "rcb profiles", group: gRCB, summary: "your browser profiles", nargs: [2]int{0, 0}, run: runRCBProfiles},
 		{name: "rcb use", args: "[PROFILE [HOST]]", group: gRCB, summary: "remember for this directory; then just: rcc",
 			help: hostHelp + profileHelp + "\nWithout PROFILE, rcc lists your profiles and asks.", nargs: [2]int{0, 2}, run: runRCBUse},
@@ -274,8 +281,9 @@ With no HOST, the profile and server set for this directory (rcb use) apply.
 			summary: "new server image; recreate what changed (--all: every server here)",
 			flags:   srv("--force", "--all"), nargs: [2]int{0, 1}, run: runUpdateServer},
 		{name: "server list", args: "[--forget SERVER [--install-dir DIR]]", group: gServer,
-			summary: "servers this machine administers", help: serverHelp,
-			flags: []string{"--forget", "--install-dir"}, nargs: [2]int{0, 0}, run: runServers},
+			summary: "servers this machine administers",
+			help:    "--forget SERVER: drop a server from the list (with --install-dir DIR: only that install)",
+			flags:   []string{"--forget", "--install-dir"}, nargs: [2]int{0, 0}, run: runServers},
 		{name: "server remove", args: "[--purge] [server options] SERVER", group: gServer,
 			summary: "remove the containers (--purge: and the data)", help: serverHelp, ssh: true,
 			flags: srv("--purge"), nargs: [2]int{1, 1}, run: runRemoveServer},
@@ -286,7 +294,8 @@ With no HOST, the profile and server set for this directory (rcb use) apply.
 			summary: "convert a 0.3/0.4 single-container server", help: serverHelp, ssh: true,
 			flags: srv("--user", "--alias", "--force"), nargs: [2]int{1, 1}, run: runServerMigrate},
 		{name: "server egress", args: "--rcb URL [server options] SERVER", group: gServer,
-			summary: "egress host for --rcb sessions (an RCB admin approves it)", help: serverHelp, ssh: true,
+			summary: "egress host for --rcb sessions (an RCB admin approves it)", ssh: true,
+			help:  serverHelp + "\nRCC_EGRESS_TOKEN: use this host token instead of an admin's approval.",
 			flags: srv("--rcb"), nargs: [2]int{1, 1}, run: runServerEgress},
 		{name: "server user add", args: "[--key FILE.pub]... [--alias NAME] [server options] SERVER NAME", group: gServer,
 			summary: "add a user (no --key: prints an invite)", help: serverHelp, ssh: true,
@@ -307,7 +316,8 @@ With no HOST, the profile and server set for this directory (rcb use) apply.
 			flags: srv("--purge", "--force"), nargs: [2]int{2, 2}, run: runUserRemove},
 
 		{name: "serve", args: "[--listen ADDR] [--token T] [--shell PATH] [-q]", group: gDebug,
-			summary: "the command agent alone", flags: []string{"--listen", "--token", "--shell", "-q"}, nargs: [2]int{0, 0}, run: runServe},
+			summary: "the command agent alone", help: "--shell PATH: the bash that runs commands (default: RCC_SHELL, else found).",
+			flags: []string{"--listen", "--token", "--shell", "-q"}, nargs: [2]int{0, 0}, run: runServe},
 		{name: "shim", args: "COMMAND", nargs: [2]int{0, -1}, noJob: true, raw: true,
 			run: func(in *invocation) int { return runShim(in.pos) }},
 		{name: "help", args: "[COMMAND]", nargs: [2]int{0, -1}, noJob: true, run: runHelp},
@@ -317,7 +327,7 @@ With no HOST, the profile and server set for this directory (rcb use) apply.
 // lookup finds the command args start with: the longest name that matches
 // whole words. noun is set when args start with a command group ("server",
 // "server user", …) but name none of its commands: the longest such group.
-func lookup(args []string) (c *command, name string, rest []string, noun string) {
+func lookup(args []string) (c *command, rest []string, noun string) {
 	for _, n := range []int{3, 2, 1} {
 		if len(args) < n {
 			continue
@@ -325,16 +335,16 @@ func lookup(args []string) (c *command, name string, rest []string, noun string)
 		words := strings.Join(args[:n], " ")
 		for _, c := range commands {
 			if c.name == words {
-				return c, words, args[n:], ""
+				return c, args[n:], ""
 			}
 		}
 	}
 	for n := min(2, len(args)); n > 0; n-- {
 		if w := strings.Join(args[:n], " "); isNoun(w) {
-			return nil, "", nil, w
+			return nil, nil, w
 		}
 	}
-	return nil, "", nil, ""
+	return nil, nil, ""
 }
 
 func isNoun(w string) bool {
@@ -380,20 +390,20 @@ func Main(args []string, version string) int {
 		fmt.Fprintf(os.Stderr, "rcc: %s is now: %s %s (see: %[2]s help %[3]s)\n", old, remote.Prog, now)
 		return 2
 	}
-	c, name, rest, noun := lookup(args)
+	c, rest, noun := lookup(args)
 	if noun != "" {
 		groupUsage(os.Stderr, noun)
 		return 2
 	}
 	if c == nil { // anything else is a session: rcc [options] HOST [DIR]
-		c, name, rest = commands[0], "", args
+		c, rest = commands[0], args
 	}
-	return dispatch(c, name, rest, version)
+	return dispatch(c, rest, version)
 }
 
 func rcbDirectory(dir string) bool { _, _, ok := rcb.Lookup(dir); return ok }
 
-func dispatch(c *command, name string, args []string, version string) int {
+func dispatch(c *command, args []string, version string) int {
 	update.CleanupOld()
 	if !c.noJob {
 		// Whatever rcc starts on this machine (commands, ssh) ends with it.
@@ -418,7 +428,7 @@ func dispatch(c *command, name string, args []string, version string) int {
 	if err != nil {
 		return usageError(c, err)
 	}
-	in.name, in.version = name, version
+	in.version = version
 	return c.run(in)
 }
 
@@ -434,6 +444,16 @@ func usageError(c *command, err error) int {
 // badUsage marks a run function's error as a bad command line (exit 2,
 // with the synopsis) rather than a failure.
 type badUsage struct{ error }
+
+// runErr is the exit code for a run function's err: 0 for nil, 2 with the
+// synopsis for a badUsage, else 1.
+func runErr(in *invocation, err error) int {
+	var bad badUsage
+	if errors.As(err, &bad) {
+		return usageError(in.cmd, bad.error)
+	}
+	return fail(err)
+}
 
 // usage is the overview: every command with its positional arguments,
 // grouped. The options are in `rcc help COMMAND`.
@@ -522,7 +542,7 @@ func runHelp(in *invocation) int {
 		usage(os.Stdout)
 		return 0
 	}
-	c, _, rest, noun := lookup(in.pos)
+	c, rest, noun := lookup(in.pos)
 	switch {
 	case noun != "":
 		groupUsage(os.Stdout, noun)

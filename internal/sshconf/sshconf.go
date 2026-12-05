@@ -33,8 +33,10 @@ import (
 )
 
 var (
-	aliasRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$`)
-	userRe  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	aliasRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$`)
+	userRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	ipv4Re       = regexp.MustCompile(`^[0-9.]+$`)     // DefaultAlias: an address makes no alias
+	nonCommentRe = regexp.MustCompile(`[^a-z0-9._-]+`) // EnsureKey: runs a key comment leaves out
 )
 
 // ValidAlias reports whether a is usable as an ssh alias.
@@ -53,7 +55,7 @@ func ValidUser(n string) error {
 // itself (our file is included at the top of ~/.ssh/config, so it would win).
 func DefaultAlias(host string) string {
 	h := strings.Trim(host, "[]")
-	if strings.Count(h, ":") > 1 || regexp.MustCompile(`^[0-9.]+$`).MatchString(h) {
+	if strings.Count(h, ":") > 1 || ipv4Re.MatchString(h) {
 		return "cc"
 	}
 	a := strings.ToLower(strings.SplitN(h, ".", 2)[0])
@@ -70,12 +72,16 @@ type Server struct {
 	Jump              string // ProxyJump for the gateway, if the port is not reachable directly
 }
 
-func (s Server) gwKnownName() string {
-	if s.Port == 22 {
-		return s.Host
+// KnownHostName is how ssh names host:port in known_hosts (and
+// HostKeyAlias): "[host]:port", or the bare host for port 22.
+func KnownHostName(host string, port int) string {
+	if port == 22 {
+		return host
 	}
-	return fmt.Sprintf("[%s]:%d", s.Host, s.Port)
+	return fmt.Sprintf("[%s]:%d", host, port)
 }
+
+func (s Server) gwKnownName() string { return KnownHostName(s.Host, s.Port) }
 
 func (s Server) containerKnownName() string { return fmt.Sprintf("rcc-%s@%s", s.User, s.Host) }
 
@@ -115,7 +121,7 @@ func EnsureKey(alias string) (string, error) {
 		}
 	}
 	clean := func(s string) string {
-		return strings.Trim(regexp.MustCompile(`[^a-z0-9._-]+`).ReplaceAllString(strings.ToLower(s), "-"), "-")
+		return strings.Trim(nonCommentRe.ReplaceAllString(strings.ToLower(s), "-"), "-")
 	}
 	comment := "remote-cc-" + alias
 	if h := clean(host); h != "" {
@@ -179,11 +185,11 @@ func Configure(s Server, gwKey, containerKey string) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	gwKey, err := HostKey(gwKey)
+	gwKey, err := checkHostKey(gwKey)
 	if err != nil {
 		return fmt.Errorf("the gateway's host key: %w", err)
 	}
-	containerKey, err = HostKey(containerKey)
+	containerKey, err = checkHostKey(containerKey)
 	if err != nil {
 		return fmt.Errorf("the container's host key: %w", err)
 	}
@@ -224,7 +230,7 @@ Host %[1]s
 	if err := upsertBlock(filepath.Join(d, "config"), s.Alias, block); err != nil {
 		return err
 	}
-	stopMasters(s.Alias)
+	StopMasters(s.Alias)
 	return ensureInclude(filepath.Join(sshDir, "config"))
 }
 
@@ -435,16 +441,16 @@ func Forget(host string, port int) ([]string, error) {
 		if err := forgetHostKeys(filepath.Join(sshDir, "known_hosts"), s.containerKnownName(), s.gwKnownName()); err != nil {
 			return gone, err
 		}
-		stopMasters(s.Alias)
+		StopMasters(s.Alias)
 		gone = append(gone, s.Alias)
 	}
 	return gone, nil
 }
 
-// stopMasters ends shared ssh connections (see internal/remote) to alias
+// StopMasters ends shared ssh connections (see internal/remote) to alias
 // and its gateway: one made before the alias was re-configured or a key
 // removed would go on using the old settings and the old authentication.
-func stopMasters(alias string) {
+func StopMasters(alias string) {
 	remote.StopMaster(remote.Target{Dest: alias})
 	remote.StopMaster(remote.Target{Dest: alias + "-gw"})
 }

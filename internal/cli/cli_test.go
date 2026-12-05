@@ -1,18 +1,18 @@
 package cli
 
 import (
+	"errors"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 
 	"remote-cc/internal/client"
-	"remote-cc/internal/rcb"
 )
 
 func find(t *testing.T, args ...string) *command {
 	t.Helper()
-	c, _, rest, noun := lookup(args)
+	c, rest, noun := lookup(args)
 	if c == nil || noun != "" || len(rest) != 0 {
 		t.Fatalf("lookup %q: %v %q %q", args, c, rest, noun)
 	}
@@ -78,27 +78,27 @@ func TestLookup(t *testing.T) {
 		"server user add root@h alice": "server user add", "device join inv": "device join", "server user rebuild h bob": "server user rebuild", "host list": "host list", "server update --all": "server update", "server list": "server list",
 		"account login cc": "account login", "account list cc": "account list", "rcb use p": "rcb use", "server egress h": "server egress",
 	} {
-		c, name, _, _ := lookup(strings.Fields(args))
-		if c == nil || c.name != want || !strings.HasPrefix(args, name) {
-			t.Errorf("%q: %v %q", args, c, name)
+		c, _, _ := lookup(strings.Fields(args))
+		if c == nil || c.name != want || !strings.HasPrefix(args, c.name) {
+			t.Errorf("%q: %v", args, c)
 		}
 	}
 	for _, noun := range []string{"server user", "server", "device", "rcb", "account"} {
-		if c, _, _, n := lookup(append(strings.Fields(noun), "bogus")); c != nil || n != noun {
+		if c, _, n := lookup(append(strings.Fields(noun), "bogus")); c != nil || n != noun {
 			t.Errorf("%s bogus: %v %q", noun, c, n)
 		}
 	}
 	// Earlier names are gone, and the new ones they point to exist.
 	for old, now := range renamed {
-		if c, _, _, _ := lookup([]string{old, "h"}); c != nil {
+		if c, _, _ := lookup([]string{old, "h"}); c != nil {
 			t.Errorf("%s still runs %q", old, c.name)
 		}
-		if c, _, rest, n := lookup(strings.Fields(now)); (c == nil || len(rest) != 0) && n != now {
+		if c, rest, n := lookup(strings.Fields(now)); (c == nil || len(rest) != 0) && n != now {
 			t.Errorf("%s → %q: no such command", old, now)
 		}
 	}
 	// A host is a session.
-	if c, _, _, n := lookup([]string{"myserver-cc", "."}); c != nil || n != "" {
+	if c, _, n := lookup([]string{"myserver-cc", "."}); c != nil || n != "" {
 		t.Errorf("host: %v %q", c, n)
 	}
 }
@@ -128,29 +128,55 @@ func TestCommandTable(t *testing.T) {
 	}
 }
 
-func TestPinAccount(t *testing.T) {
+// cliEnv is every RCC_* variable the CLI reads on the user's computer
+// (session, account, rcb, server and update commands). Kept here, not taken
+// from internal/docs: that package imports this one.
+var cliEnv = []string{"RCC_ACCOUNT", "RCC_PROMPT", "RCC_SHELL", "RCC_RCB_TOKEN", "RCC_EGRESS_TOKEN", "RCC_REPO"}
+
+// TestHelpNamesEnv: the help names each variable the CLI reads, and no other.
+func TestHelpNamesEnv(t *testing.T) {
+	read := map[string]bool{}
+	for _, v := range cliEnv {
+		read[v] = true
+	}
+	inHelp := map[string]bool{}
+	for _, c := range commands {
+		for _, v := range regexp.MustCompile(`\bRCC_[A-Z0-9_]*[A-Z0-9]\b`).FindAllString(c.help, -1) {
+			inHelp[v] = true
+			if !read[v] {
+				t.Errorf("%q: help names %s, which the CLI does not read", c.name, v)
+			}
+		}
+	}
+	for _, v := range cliEnv {
+		if !inHelp[v] {
+			t.Errorf("no command's help names %s", v)
+		}
+	}
+}
+
+// sessionTarget: HOST and DIR as given; a missing default is bad usage
+// (exit 2), a failed --rcb a failure (exit 1).
+func TestSessionTarget(t *testing.T) {
+	for _, v := range []string{"XDG_CONFIG_HOME", "HOME", "APPDATA"} { // the config dir on each OS
+		t.Setenv(v, t.TempDir())
+	}
 	t.Setenv("RCC_ACCOUNT", "work")
-	p := &rcb.Profile{ID: "p-1"}
-	// --rcb: the profile's account, RCC_ACCOUNT ignored.
-	c := client.Config{RCB: p}
-	if err := pinAccount(&c); err != nil || c.Account != "rcb-p-1" {
-		t.Errorf("rcb: %q %v", c.Account, err)
+	t.Chdir(t.TempDir())
+	s := commands[0]
+	in, _ := parse(s, []string{"-p", "2200", "h", "d"})
+	var c client.Config
+	if pos, err := sessionTarget(in, &c); err != nil || !reflect.DeepEqual(pos, []string{"h", "d"}) ||
+		c.Dest != "h" || !reflect.DeepEqual(c.Args, []string{"-p", "2200"}) || c.Account != "work" {
+		t.Fatalf("%q %+v %v", pos, c, err)
 	}
-	c = client.Config{RCB: p, Account: "rcb-p-1"}
-	if err := pinAccount(&c); err != nil || c.Account != "rcb-p-1" {
-		t.Errorf("rcb, same --account: %q %v", c.Account, err)
+	in, _ = parse(s, nil)
+	var bad badUsage
+	if _, err := sessionTarget(in, &client.Config{}); !errors.As(err, &bad) {
+		t.Errorf("no HOST, no rcb use: %v", err)
 	}
-	c = client.Config{RCB: p, Account: "default"}
-	if err := pinAccount(&c); err == nil {
-		t.Error("rcb with another --account accepted")
-	}
-	// Without --rcb: --account, else RCC_ACCOUNT.
-	c = client.Config{}
-	if pinAccount(&c); c.Account != "work" {
-		t.Errorf("env: %q", c.Account)
-	}
-	c = client.Config{Account: "home"}
-	if pinAccount(&c); c.Account != "home" {
-		t.Errorf("flag: %q", c.Account)
+	in, _ = parse(s, []string{"--rcb", "p", "h"})
+	if _, err := sessionTarget(in, &client.Config{}); err == nil || errors.As(err, &bad) {
+		t.Errorf("--rcb, not linked: %v", err)
 	}
 }

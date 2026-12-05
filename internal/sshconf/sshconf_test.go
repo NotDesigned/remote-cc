@@ -40,19 +40,19 @@ func validInvite(t *testing.T) Invite {
 
 func TestInviteRoundTrip(t *testing.T) {
 	iv := validInvite(t)
-	got, err := DecodeInvite("  " + iv.Encode() + "\n")
+	got, err := decodeInvite("  " + iv.encode() + "\n")
 	if err != nil || *got != iv {
 		t.Fatalf("round trip: %v %+v", err, got)
 	}
 	for _, bad := range []string{"", "rcc1.", "rcc1.!!!", "xyz", "rcc1.e30"} {
-		if _, err := DecodeInvite(bad); err == nil {
+		if _, err := decodeInvite(bad); err == nil {
 			t.Errorf("%q should be rejected", bad)
 		}
 	}
 	for _, h := range []string{"1.2.3.4", "2001:db8::1", "a-b.example.com.", "x_y.lan"} {
 		iv := validInvite(t)
 		iv.Host = h
-		if _, err := DecodeInvite(iv.Encode()); err != nil {
+		if _, err := decodeInvite(iv.encode()); err != nil {
 			t.Errorf("host %q: %v", h, err)
 		}
 	}
@@ -87,7 +87,7 @@ func TestInviteRejectsInjection(t *testing.T) {
 	for name, mod := range cases {
 		iv := validInvite(t)
 		mod(&iv)
-		if _, err := DecodeInvite(iv.Encode()); err == nil {
+		if _, err := decodeInvite(iv.encode()); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -201,5 +201,33 @@ func TestFingerprint(t *testing.T) {
 	fp := Fingerprint(line)
 	if !strings.HasPrefix(fp, "SHA256:") || Fingerprint("restrict,command=\"x\" "+line) != fp {
 		t.Fatalf("fingerprint %q", fp)
+	}
+}
+
+func TestKnownHostName(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		port int
+		want string
+	}{{"a.example.com", 22, "a.example.com"}, {"a.example.com", 2222, "[a.example.com]:2222"}, {"10.0.0.1", 2200, "[10.0.0.1]:2200"}} {
+		if got := KnownHostName(tc.host, tc.port); got != tc.want {
+			t.Errorf("%s:%d: %q, want %q", tc.host, tc.port, got, tc.want)
+		}
+	}
+}
+
+// Aliases: the HOSTs in file order, without their gateways.
+func TestAliases(t *testing.T) {
+	home := tempHome(t)
+	os.MkdirAll(filepath.Join(home, ".ssh", "remote-cc"), 0o700)
+	os.WriteFile(filepath.Join(home, ".ssh", "remote-cc", "config"), []byte(`# remote-cc:a begin
+Host a-cc-gw
+    HostName a.example
+Host a-cc
+    HostName rcc-owner
+Host b-cc
+`), 0o600)
+	if got := strings.Join(Aliases(), ","); got != "a-cc,b-cc" {
+		t.Errorf("got %s", got)
 	}
 }

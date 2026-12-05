@@ -6,7 +6,6 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,11 +13,9 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"remote-cc/deploy"
-	"remote-cc/internal/rcb"
 	"remote-cc/internal/remote"
 	"remote-cc/internal/scripts"
 	"remote-cc/internal/sshconf"
@@ -31,24 +28,37 @@ type Config struct {
 	DataDir       string // /var/lib/remote-cc (init only; later read from .env)
 	Port          int    // 2222
 	Bind          string // "" = all interfaces, IPv4 and IPv6
-	Image         string // ghcr.io/notdesigned/remote-cc-server:latest
+	// Image is --image. "" is not filled in by defaults, because it means
+	// something else per command: setup, init and migrate install
+	// defaultImage (see image); update keeps the server's configured
+	// image; egress uses the published egress image.
+	Image         string
 	PublicHost    string // address users connect to; default: what ssh resolves Dest to
 	Name          string // instance: gateway "<name>-gateway", network "<name>"; default remote-cc
 	InstallDocker bool
 }
 
+const defaultImage = "ghcr.io/notdesigned/remote-cc-server:latest"
+
+// image is the server image to install: --image, else the published one.
+func (c *Config) image() string {
+	if c.Image == "" {
+		return defaultImage
+	}
+	return c.Image
+}
+
+const defaultInstallDir = "/opt/remote-cc"
+
 func (c *Config) defaults() {
 	if c.InstallDir == "" {
-		c.InstallDir = "/opt/remote-cc"
+		c.InstallDir = defaultInstallDir
 	}
 	if c.DataDir == "" {
 		c.DataDir = "/var/lib/remote-cc"
 	}
 	if c.Port == 0 {
 		c.Port = 2222
-	}
-	if c.Image == "" {
-		c.Image = "ghcr.io/notdesigned/remote-cc-server:latest"
 	}
 	if c.Name == "" {
 		c.Name = "remote-cc"
@@ -67,6 +77,16 @@ func (c *Config) open() (*remote.Conn, error) {
 	return remote.Open(c.Target)
 }
 
+// openUser is open for a command on user name, which is checked first: the
+// name becomes paths and lines on the server, so a bad one never gets there.
+// (Setup and UserAdd check it themselves, before reading key files.)
+func (c *Config) openUser(name string) (*remote.Conn, error) {
+	if err := sshconf.ValidUser(name); err != nil {
+		return nil, err
+	}
+	return c.open()
+}
+
 // workerParam is WORKER_B64: the pending-update worker (server/pending.sh)
 // for this server, which update.sh and others start in the background.
 func (c *Config) workerParam() string {
@@ -75,7 +95,7 @@ func (c *Config) workerParam() string {
 
 func (c *Config) initParams() string {
 	return remote.Vars("DIR", c.InstallDir, "DATA", c.DataDir, "PORT", strconv.Itoa(c.Port), "BIND", c.Bind,
-		"IMAGE", c.Image, "GW", c.Name+"-gateway", "NET", c.Name, "INSTALL_DOCKER", remote.Bool(c.InstallDocker),
+		"IMAGE", c.image(), "GW", c.Name+"-gateway", "NET", c.Name, "INSTALL_DOCKER", remote.Bool(c.InstallDocker),
 		"COMPOSE_B64", remote.Base64(deploy.ComposeGateway))
 }
 
@@ -87,11 +107,16 @@ func (c *Config) addParams(user string, keys []string) string {
 // Setup installs (or refreshes) a server with the caller as its first user:
 // gateway, user, a key for that server on this machine, the ssh config entry
 // and pinned host keys — init + server user add + device join in one step.
-func Setup(c Config, user, alias string, extraKeys []string) error {
+// keyFiles (--key) authorize more keys for the user.
+func Setup(c Config, user, alias string, keyFiles []string) error {
 	if user == "" {
 		user = "owner"
 	}
 	if err := sshconf.ValidUser(user); err != nil {
+		return err
+	}
+	extraKeys, err := readKeyFiles(keyFiles)
+	if err != nil {
 		return err
 	}
 	conn, err := c.open()
@@ -164,233 +189,16 @@ func Init(c Config) error {
 	return nil
 }
 
-// UserAdd creates a user (or adds keys to one). Without keys it prints an
-// invite for them instead.
-func UserAdd(c Config, name string, keyFiles []string, alias string) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	var keys []string
-	for _, kf := range keyFiles {
-		b, err := os.ReadFile(kf)
-		if err != nil {
-			return err
-		}
-		for _, l := range strings.Split(string(b), "\n") {
-			if l = strings.TrimSpace(l); sshconf.Fingerprint(l) != "" && !strings.HasPrefix(l, "#") {
-				keys = append(keys, l)
-			}
-		}
-	}
-	conn, err := c.open()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	f, err := conn.Elevated(c.addParams(name, keys), scripts.Host("server/user-add.sh"))
-	if err != nil {
-		return fmt.Errorf("server user add failed: %w", err)
-	}
-	fmt.Fprintf(os.Stderr, "rcc: user %s is ready (container rcc-%s, %s key(s))\n", name, name, f["keys"])
-	if len(keys) == 0 {
-		return invite(conn, c, name, alias, 7*24*time.Hour)
-	}
-	printConfig(c, name, alias, f)
-	return nil
-}
-
-// MaxInviteTTL is the longest an admin invite stays valid: whoever holds an
-// unused invite can add a device.
-const MaxInviteTTL = 30 * 24 * time.Hour
-
-// UserInvite prints a one-time invite for an existing user.
-func UserInvite(c Config, name, alias string, ttl time.Duration) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	if ttl > MaxInviteTTL {
-		return fmt.Errorf("--ttl %v is too long: an invite is valid for at most %v (720h); send a new one when it expires", ttl, MaxInviteTTL)
-	}
-	conn, err := c.open()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	return invite(conn, c, name, alias, ttl)
-}
-
-func invite(conn *remote.Conn, c Config, name, alias string, ttl time.Duration) error {
-	id := remote.RandHex(8)
-	priv, pub, err := sshconf.NewKey("")
-	if err != nil {
-		return err
-	}
-	hours := max(1, int(ttl.Hours()))
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "ID", id, "PUB", pub, "TTL", strconv.Itoa(hours)),
-		scripts.Host("server/user-invite.sh"))
-	if err != nil {
-		return fmt.Errorf("invite failed: %w", err)
-	}
-	host := c.publicHost()
-	if alias == "" {
-		alias = sshconf.DefaultAlias(host)
-	}
-	port, _ := strconv.Atoi(f["port"])
-	iv := sshconf.Invite{V: 1, Host: host, Port: port, User: name, Alias: alias, GwKey: f["gwkey"], UserKey: f["ukey"],
-		ID: id, Key: string(priv), Expires: f["exp"]}
-	return sshconf.PrintInvite(iv, name, remote.Prog)
-}
-
-// UserConfig prints the ssh config a user with their own key would use.
-func UserConfig(c Config, name, alias string) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	conn, err := c.open()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name), scripts.Host("server/user-info.sh"))
-	if err != nil {
-		return err
-	}
-	printConfig(c, name, alias, f)
-	return nil
-}
-
-func printConfig(c Config, name, alias string, f map[string]string) {
-	host := c.publicHost()
-	if alias == "" {
-		alias = sshconf.DefaultAlias(host)
-	}
-	port, _ := strconv.Atoi(f["port"])
-	gwName := host
-	if port != 22 {
-		gwName = fmt.Sprintf("[%s]:%d", host, port)
-	}
-	uk := fmt.Sprintf("rcc-%s@%s", name, host)
-	fmt.Printf(`
-Simplest for %[1]s: an invite (%[9]s server user invite %[10]s %[1]s), then "%[9]s device join <invite>".
-Or by hand, with the private key whose public key was authorized — ~/.ssh/config:
-
-  Host %[2]s-gw
-      HostName %[3]s
-      Port %[4]d
-      User %[1]s
-      IdentityFile ~/.ssh/id_ed25519
-  Host %[2]s
-      HostName rcc-%[1]s
-      User root
-      ProxyJump %[2]s-gw
-      HostKeyAlias %[5]s
-      IdentityFile ~/.ssh/id_ed25519
-      ServerAliveInterval 15
-
-and ~/.ssh/known_hosts:
-
-  %[6]s %[7]s
-  %[5]s %[8]s
-`, name, alias, host, port, uk, gwName, f["gwkey"], f["ukey"], remote.Prog, c.Dest)
-}
-
-// UserList prints the users of a server.
-func UserList(c Config) error {
-	conn, err := c.open()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	out, err := conn.ElevatedOutput(remote.Vars("DIR", c.InstallDir)+c.workerParam(), scripts.Host("server/user-list.sh"))
-	if err != nil {
-		return err
-	}
-	printUsers(os.Stdout, string(out), c.Dest)
-	return nil
-}
-
-// printUsers prints user-list.sh's output as a table.
-func printUsers(w io.Writer, out, dest string) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "USER\tCONTAINER\tKEYS\tACTIVE SESSIONS\tDATA\tUPDATE")
-	n, pending, egress := 0, false, false
-	for _, l := range strings.Split(out, "\n") {
-		if l == "egress=pending" {
-			egress = true
-		}
-		if v, ok := strings.CutPrefix(l, "user="); ok {
-			f := strings.Split(v, "|")
-			for len(f) < 6 {
-				f = append(f, "-")
-			}
-			pending = pending || f[5] == "pending"
-			fmt.Fprintln(tw, strings.Join(f, "\t"))
-			n++
-		}
-	}
-	tw.Flush()
-	if n == 0 {
-		fmt.Fprintf(w, "no users yet: %s server user add %s <name>\n", remote.Prog, dest)
-	}
-	if pending {
-		fmt.Fprintln(w, "pending: the container gets the server update once its sessions end")
-	}
-	if egress {
-		fmt.Fprintln(w, "egress host: an update waits for the --rcb sessions to end")
-	}
-}
-
-// UserRebuild recreates a user's container (data, keys and settings kept).
-func UserRebuild(c Config, name string, force bool) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	conn, err := c.open()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	fmt.Fprintf(os.Stderr, "rcc: rebuilding rcc-%s on %s …\n", name, c.Dest)
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "FORCE", remote.Bool(force)),
-		scripts.Host("server/user-rebuild.sh"))
-	if err != nil {
-		return fmt.Errorf("server user rebuild failed: %w", err)
-	}
-	fmt.Printf("rebuilt rcc-%s (%s); its data, keys and settings are kept\n", name, f["image"])
-	return nil
-}
-
-// UserRemove revokes a user's access and removes their container.
-func UserRemove(c Config, name string, purge, force bool) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	conn, err := c.open()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if _, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "PURGE", remote.Bool(purge), "FORCE", remote.Bool(force)),
-		scripts.Host("server/user-remove.sh")); err != nil {
-		return fmt.Errorf("server user remove failed: %w", err)
-	}
-	fmt.Printf("user %s removed (access revoked)\n", name)
-	return nil
-}
-
 // Migrate converts a single-container deployment of rcc <= 0.4.0 into a
 // server whose first user is its previous owner.
 func Migrate(c Config, name, alias string, force bool) error {
-	if err := sshconf.ValidUser(name); err != nil {
-		return err
-	}
-	conn, err := c.open()
+	conn, err := c.openUser(name)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 	fmt.Fprintf(os.Stderr, "rcc: converting %s (first user: %s) …\n", c.Dest, name)
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "IMAGE", c.Image, "FORCE", remote.Bool(force),
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "IMAGE", c.image(), "FORCE", remote.Bool(force),
 		"GW", c.Name+"-gateway", "NET", c.Name,
 		"COMPOSE_GW_B64", remote.Base64(deploy.ComposeGateway), "COMPOSE_USER_B64", remote.Base64(deploy.ComposeUser)),
 		scripts.Host("server/migrate.sh"))
@@ -408,14 +216,15 @@ func Migrate(c Config, name, alias string, force bool) error {
 
 // Update pulls the latest images and recreates containers that changed,
 // the egress host's too when one is installed (same token and settings).
-func Update(c Config, image string, force bool) error {
+// c.Image "" keeps the server's configured image.
+func Update(c Config, force bool) error {
 	conn, err := c.open()
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 	fmt.Fprintf(os.Stderr, "rcc: updating remote-cc server on %s …\n", c.Dest)
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "IMAGE", image, "FORCE", remote.Bool(force),
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "IMAGE", c.Image, "FORCE", remote.Bool(force),
 		"COMPOSE_GW_B64", remote.Base64(deploy.ComposeGateway), "COMPOSE_USER_B64", remote.Base64(deploy.ComposeUser),
 		"COMPOSE_EGRESS_B64", remote.Base64(deploy.ComposeEgress))+c.workerParam(),
 		scripts.Host("server/update.sh"))
@@ -475,10 +284,6 @@ func Remove(c Config, purge bool) error {
 	}
 	Forget(c.Dest, c.InstallDir)
 	host := c.publicHost()
-	name := host
-	if f["port"] != "" && f["port"] != "22" {
-		name = "[" + host + "]:" + f["port"]
-	}
 	// The HOSTs on this machine for this server: their config entries and
 	// pinned host keys (gateway and containers) would only mislead now.
 	port, _ := strconv.Atoi(f["port"])
@@ -492,9 +297,14 @@ func Remove(c Config, purge bool) error {
 	if err != nil {
 		return fmt.Errorf("server removed, but cleaning up this machine's ssh files failed: %w", err)
 	}
-	// Also a hashed entry ssh-keygen -H made of the gateway's name.
-	if exec.Command("ssh-keygen", "-R", name).Run() == nil {
-		fmt.Fprintf(os.Stderr, "rcc: removed %s from your known_hosts\n", name)
+	// Also a hashed entry ssh-keygen -H made of the gateway's name. Only
+	// for the port the server reported (or none: 22): taking 22 for one
+	// that does not parse would drop the Docker host's own key.
+	if f["port"] == "" || f["port"] == strconv.Itoa(port) {
+		name := sshconf.KnownHostName(host, port)
+		if exec.Command("ssh-keygen", "-R", name).Run() == nil {
+			fmt.Fprintf(os.Stderr, "rcc: removed %s from your known_hosts\n", name)
+		}
 	}
 	return nil
 }
@@ -515,58 +325,4 @@ func dash(s string) string {
 		return "-"
 	}
 	return s
-}
-
-// Egress installs or updates the egress host: Claude Code sessions started
-// with --rcb then run in the network namespace of their browser profile's
-// proxy node. The host token comes from remote-claude-browser at rcbURL,
-// approved there by an administrator (or RCC_EGRESS_TOKEN).
-// image "" = the published one.
-func Egress(c Config, rcbURL, image string) error {
-	base, err := rcb.NormalizeURL(rcbURL)
-	if err != nil {
-		return err
-	}
-	token := strings.TrimSpace(os.Getenv("RCC_EGRESS_TOKEN"))
-	if token == "" {
-		c.defaults()
-		name := c.publicHost()
-		if c.Name != "remote-cc" {
-			name += " (" + c.Name + ")"
-		}
-		token, err = rcb.Connect(base, "host", name, func(code, link string) {
-			fmt.Fprintf(os.Stderr, "rcc: an administrator of remote-claude-browser approves this egress host:\n\n  %s\n\n  connection code: %s\n\nrcc: waiting for approval …\n", link, code)
-		})
-		if err != nil {
-			return err
-		}
-	}
-	if !strings.HasPrefix(token, "rcch_") {
-		return errors.New("that is not a host token (they start with rcch_)")
-	}
-	conn, err := c.open()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	fmt.Fprintf(os.Stderr, "rcc: installing the egress host on %s …\n", c.Dest)
-	out, err := conn.ElevatedInput(remote.Vars("DIR", c.InstallDir, "URL", base, "EIMAGE", image,
-		"COMPOSE_B64", remote.Base64(deploy.ComposeEgress), "COMPOSE_USER_B64", remote.Base64(deploy.ComposeUser))+c.workerParam(),
-		scripts.Host("server/egress.sh"), token+"\n")
-	if err != nil {
-		return fmt.Errorf("egress setup failed: %w", err)
-	}
-	f := remote.ParseFacts(out)
-	state := "already up to date"
-	if f["recreated"] == "1" {
-		state = "started with the current image and settings"
-	}
-	fmt.Printf("egress host is running on %s, linked to %s (%s)\n", c.Dest, base, state)
-	if a := strings.TrimSpace(f["attached"]); a != "" {
-		fmt.Printf("attached to it: %s\n", a)
-	}
-	if b := strings.TrimSpace(f["busy"]); b != "" {
-		fmt.Printf("attached once their sessions end (pending): %s\n", b)
-	}
-	return nil
 }

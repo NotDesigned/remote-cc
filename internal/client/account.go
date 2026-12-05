@@ -19,18 +19,44 @@ import (
 
 func (s *session) accountsDir() string { return s.facts["home"] + "/.local/share/rcc/accounts" }
 
+// PinAccount settles which Claude account a command asks for, before it
+// connects anywhere: with --rcb always the profile's own (a different
+// --account is an error, RCC_ACCOUNT does not apply); else --account, else
+// RCC_ACCOUNT.
+func (c *Config) PinAccount() error {
+	if c.RCB == nil {
+		if c.Account == "" {
+			c.Account = os.Getenv("RCC_ACCOUNT")
+		}
+		return nil
+	}
+	return c.pinRCB()
+}
+
+// pinRCB makes the account --rcb's profile's own, whatever else asked for
+// one; a different account is an error.
+func (c *Config) pinRCB() error {
+	p := c.RCB
+	if p == nil {
+		return nil
+	}
+	if c.Account != "" && c.Account != p.Account() {
+		return fmt.Errorf("--rcb %s uses account %s; drop --account %s", p.ID, p.Account(), c.Account)
+	}
+	c.Account = p.Account()
+	return nil
+}
+
 // resolveAccount picks the Claude config dir: this machine's own account by
 // default (machines never share Claude credentials unless asked to),
 // "default"/"shared" for the container's regular one, or a named account.
+// The account comes from the caller (PinAccount); only the --rcb rule is
+// applied again here, never RCC_ACCOUNT.
 func (s *session) resolveAccount() error {
 	s.cfg0 = s.facts["cfgdir"]
 	s.ccfg = s.cfg0
-	// --rcb is its profile's account, whatever else asks for one.
-	if p := s.cfg.RCB; p != nil {
-		if a := s.cfg.Account; a != "" && a != p.Account() {
-			return fmt.Errorf("--rcb %s uses account %s; drop --account %s", p.ID, p.Account(), a)
-		}
-		s.cfg.Account = p.Account()
+	if err := s.cfg.pinRCB(); err != nil {
+		return err
 	}
 	a := s.cfg.Account
 	// A profile's account exists to be used through its node only.
@@ -43,7 +69,7 @@ func (s *session) resolveAccount() error {
 		s.conn.Logf("account: default (%s)", s.cfg0)
 		return nil
 	case "":
-		p, err := MachineProfile()
+		p, err := machineProfile()
 		if err != nil {
 			return err
 		}
@@ -213,7 +239,7 @@ func (s *session) installShim() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.facts["home"] + "/.cache/rcc/shims/" + sha + "/rcc-shim", nil
+	return s.shimPath(sha), nil
 }
 
 // checkEmail warns when the new login is not the profile's Claude account.

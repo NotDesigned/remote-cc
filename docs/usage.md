@@ -186,7 +186,7 @@ remote-cc                                          # 之后在这个目录里直
 | `The server's gateway could not reach your container` | 你的容器停了或不存在，请部署者执行 `remote-cc server update`，它会启动停止的容器。 |
 | `Claude's commands could not run on this machine` | 电脑上的 shell 不能用。Windows 上安装 Git for Windows，或用 `RCC_SHELL` 指定 `bash.exe` 的路径。 |
 | `… is now: remote-cc …` | 用了旧的命令名，按提示换成新名字，见 [CHANGELOG.md](../CHANGELOG.md)。 |
-| `--rcb needs this machine linked to remote-claude-browser` | 先执行 `remote-cc rcb login`。 |
+| `this machine is not linked to remote-claude-browser` | 先执行 `remote-cc rcb login`。 |
 | `could not check profile …'s exit` 或 `still sees exit …` | 见上文「连接 RCB 后启动时的检查」。 |
 | 刚在电脑上改的文件，Claude 读到的还是旧内容 | 容器里对目录列表有几秒的缓存（见 [docs/architecture.md](architecture.md#文件通道)），稍等再试。 |
 | 其他问题 | 加 `-v`（或 `-vv` 等）重新运行，并查看会话日志 `last.log`。 |

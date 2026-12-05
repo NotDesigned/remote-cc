@@ -4,20 +4,27 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"remote-cc/internal/remote"
 	"strings"
+
+	"remote-cc/internal/atomicfile"
+	"remote-cc/internal/remote"
 )
 
-var profileRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+var (
+	profileRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	nonHostRe = regexp.MustCompile(`[^a-z0-9_-]+`) // sanitizeHost: runs a profile name leaves out
+)
 
 func validProfile(p string) bool {
 	return profileRe.MatchString(p) && p != "." && p != ".."
 }
 
-// MachineProfile returns this A machine's default history profile:
-// "<hostname>-<random>", generated once and stored in the user config dir,
-// so two machines never collide even if they share a hostname.
-func MachineProfile() (string, error) {
+// machineProfile returns this computer's default history profile (and
+// Claude account): "<hostname>-<8 hex>", generated once and stored in the
+// user config dir, so two computers never collide even if they share a
+// hostname. The first one is made under the file's lock: two sessions
+// starting at once on a new computer must not each pick their own.
+func machineProfile() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
@@ -28,11 +35,18 @@ func MachineProfile() (string, error) {
 			return p, nil
 		}
 	}
-	p := sanitizeHost() + "-" + remote.RandHex(4)
 	if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(f, []byte(p+"\n"), 0o600); err != nil {
+	var p string
+	err = atomicfile.Update(f, 0o600, func(old []byte) ([]byte, error) {
+		if p = strings.TrimSpace(string(old)); validProfile(p) {
+			return old, nil // another rcc made it first
+		}
+		p = sanitizeHost() + "-" + remote.RandHex(4)
+		return []byte(p + "\n"), nil
+	})
+	if err != nil {
 		return "", err
 	}
 	return p, nil
@@ -44,7 +58,7 @@ func sanitizeHost() string {
 	if i := strings.IndexByte(h, '.'); i > 0 {
 		h = h[:i]
 	}
-	h = regexp.MustCompile(`[^a-z0-9_-]+`).ReplaceAllString(h, "-")
+	h = nonHostRe.ReplaceAllString(h, "-")
 	h = strings.Trim(h, "-")
 	if len(h) > 40 {
 		h = h[:40]

@@ -11,26 +11,18 @@ import (
 
 	"remote-cc/internal/client"
 	"remote-cc/internal/rcb"
+	"remote-cc/internal/sshconf"
 )
 
 // runSession: rcc [options] HOST [DIR] [-- CLAUDE-ARGS...].
 func runSession(in *invocation) int {
 	c := client.Config{ClaudePath: in.s("--claude"), Profile: in.s("--profile"), Account: in.s("--account"),
 		NoPrompt: in.b("--no-prompt") || os.Getenv("RCC_PROMPT") == "0", NoIsSandbox: in.b("--no-is-sandbox"), RemoteGit: in.b("--remote-git")}
-	sel, pos := in.s("--rcb"), in.pos
-	if len(pos) == 0 {
-		var host string
-		var err error
-		if sel, host, err = rcbDefaults(sel); err != nil {
-			return usageError(in.cmd, err)
-		}
-		pos = []string{host}
+	pos, err := sessionTarget(in, &c)
+	if err != nil {
+		return runErr(in, err)
 	}
-	if err := withRCB(&c, sel); err != nil {
-		return fail(err)
-	}
-	c.Target, c.ClaudeArgs, c.Dir = in.target, in.after, "."
-	c.Target.Dest = pos[0]
+	c.ClaudeArgs, c.Dir = in.after, "."
 	if len(pos) == 2 {
 		c.Dir = pos[1]
 	}
@@ -40,20 +32,10 @@ func runSession(in *invocation) int {
 // runDoctor: rcc doctor [--account NAME | --rcb PROFILE] HOST [DIR].
 func runDoctor(in *invocation) int {
 	c := client.Config{Account: in.s("--account"), ClaudePath: in.s("--claude"), Dir: "."}
-	sel, pos := in.s("--rcb"), in.pos
-	if len(pos) == 0 {
-		var host string
-		var err error
-		if sel, host, err = rcbDefaults(sel); err != nil {
-			return usageError(in.cmd, err)
-		}
-		pos = []string{host}
+	pos, err := sessionTarget(in, &c)
+	if err != nil {
+		return runErr(in, err)
 	}
-	if err := withRCB(&c, sel); err != nil {
-		return fail(err)
-	}
-	c.Target = in.target
-	c.Target.Dest = pos[0]
 	if len(pos) == 2 {
 		c.Dir = pos[1]
 	}
@@ -68,55 +50,52 @@ func runAccount(action string) func(*invocation) int {
 
 func account(in *invocation, action string) int {
 	c := client.Config{Account: in.s("--account"), ClaudePath: in.s("--claude")}
-	sel, pos := in.s("--rcb"), in.pos
-	if len(pos) == 0 {
-		if sel == "" && c.Account != "" {
-			return usageError(in.cmd, errors.New("HOST missing"))
-		}
-		// With --rcb, or in a directory set up with rcb use: the remembered server.
-		var host string
-		var err error
-		if sel, host, err = rcbDefaults(sel); err != nil {
-			return usageError(in.cmd, err)
-		}
-		pos = []string{host}
+	// Only --rcb or a directory set up with rcb use supplies HOST; an
+	// --account alone does not.
+	if len(in.pos) == 0 && in.s("--rcb") == "" && c.Account != "" {
+		return usageError(in.cmd, errors.New("HOST missing"))
 	}
-	if err := withRCB(&c, sel); err != nil {
-		return fail(err)
+	if _, err := sessionTarget(in, &c); err != nil {
+		return runErr(in, err)
 	}
 	after := in.after
 	// `token HOST -- --clear` is the old spelling of --clear.
 	if action == "token" && (in.b("--clear") || (len(after) > 0 && after[0] == "--clear")) {
 		action = "token-clear"
 	}
-	c.Target = in.target
-	c.Target.Dest = pos[0]
 	return code(client.Account(c, action, after))
 }
 
-// withRCB resolves --rcb (if any) into c and settles the Claude account.
+// sessionTarget settles what a session, doctor or account command connects
+// to and as whom: HOST, or without one the profile and server remembered
+// for this directory (or the only server here); --rcb's profile; and the
+// Claude account. It returns the positional arguments with HOST filled in.
+// A missing default is bad usage; the rest are failures.
+func sessionTarget(in *invocation, c *client.Config) ([]string, error) {
+	sel, pos := in.s("--rcb"), in.pos
+	if len(pos) == 0 {
+		var host string
+		var err error
+		if sel, host, err = rcbDefaults(sel); err != nil {
+			return nil, badUsage{err}
+		}
+		pos = []string{host}
+	}
+	if err := withRCB(c, sel); err != nil {
+		return nil, err
+	}
+	c.Target = in.target
+	c.Target.Dest = pos[0]
+	return pos, nil
+}
+
+// withRCB resolves --rcb (if any) into c and settles the Claude account,
+// so that a conflict fails before a grant is fetched or ssh runs.
 func withRCB(c *client.Config, sel string) (err error) {
 	if c.RCB, c.RCBLink, err = rcbProfile(sel); err != nil {
 		return err
 	}
-	return pinAccount(c)
-}
-
-// pinAccount picks the Claude account: --rcb always means its profile's own
-// (RCC_ACCOUNT does not apply, a different --account is an error); else
-// --account, else RCC_ACCOUNT.
-func pinAccount(c *client.Config) error {
-	if p := c.RCB; p != nil {
-		if c.Account != "" && c.Account != p.Account() {
-			return fmt.Errorf("--rcb %s uses account %s; drop --account %s", p.ID, p.Account(), c.Account)
-		}
-		c.Account = p.Account()
-		return nil
-	}
-	if c.Account == "" {
-		c.Account = os.Getenv("RCC_ACCOUNT")
-	}
-	return nil
+	return c.PinAccount()
 }
 
 // rcbProfile resolves --rcb against the linked remote-claude-browser.
@@ -124,11 +103,7 @@ func rcbProfile(sel string) (*rcb.Profile, *rcb.Link, error) {
 	if sel == "" {
 		return nil, nil, nil
 	}
-	l, err := rcb.Load()
-	if err != nil {
-		return nil, nil, err
-	}
-	ps, err := rcb.Profiles(l)
+	ps, l, err := linkedProfiles()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -166,8 +141,7 @@ func pickProfile(ps []rcb.Profile) (rcb.Profile, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return rcb.Profile{}, errors.New("which profile? name one (see: rcb profiles)")
 	}
-	amb := &rcb.AmbiguousError{Candidates: ps}
-	for i, c := range amb.Candidates {
+	for i, c := range ps {
 		node := "no node"
 		if c.Node != nil {
 			node = c.Node.Name
@@ -177,11 +151,11 @@ func pickProfile(ps []rcb.Profile) (rcb.Profile, error) {
 	fmt.Fprint(os.Stderr, "which one? ")
 	var answer string
 	fmt.Scanln(&answer)
-	n, convErr := strconv.Atoi(strings.TrimSpace(answer))
-	if convErr != nil || n < 1 || n > len(amb.Candidates) {
+	n, err := strconv.Atoi(strings.TrimSpace(answer))
+	if err != nil || n < 1 || n > len(ps) {
 		return rcb.Profile{}, errors.New("no profile chosen")
 	}
-	return amb.Candidates[n-1], nil
+	return ps[n-1], nil
 }
 
 // rcbDefaults fills in what a command left out: the profile (and server)
@@ -199,7 +173,7 @@ func rcbDefaults(sel string) (profile, host string, err error) {
 	if ok && u.Server != "" {
 		return sel, u.Server, nil
 	}
-	switch servers := rcb.Servers(); len(servers) {
+	switch servers := sshconf.Aliases(); len(servers) {
 	case 1:
 		return sel, servers[0], nil
 	case 0:
