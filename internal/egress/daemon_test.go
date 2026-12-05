@@ -82,11 +82,11 @@ func stopped(rt *nodeRuntime) bool {
 
 func TestLayoutPerGeneration(t *testing.T) {
 	k := runtimeKey{user: "alice", rcbUser: "u1", node: "proxy-a"}
-	a, b := LayoutFor(layoutSeed(k, 1), 0), LayoutFor(layoutSeed(k, 2), 0)
+	a, b := layoutFor(layoutSeed(k, 1), 0), layoutFor(layoutSeed(k, 2), 0)
 	if a.NS == b.NS || a.HostIf == b.HostIf {
 		t.Errorf("generations must not share names: %+v %+v", a, b)
 	}
-	other := LayoutFor(layoutSeed(runtimeKey{user: "bob", rcbUser: "u1", node: "proxy-a"}, 1), 0)
+	other := layoutFor(layoutSeed(runtimeKey{user: "bob", rcbUser: "u1", node: "proxy-a"}, 1), 0)
 	if other.NS == a.NS || other.HostIf == a.HostIf {
 		t.Errorf("users must not share names: %+v %+v", a, other)
 	}
@@ -323,7 +323,7 @@ func TestScanUsersKeepsSockets(t *testing.T) {
 	os.Mkdir(filepath.Join(users, "alice"), 0o755)
 	os.Mkdir(filepath.Join(users, "Not-a-user"), 0o755)
 	d, _ := testDaemon(t, Options{UsersDir: users})
-	sock := filepath.Join(users, "alice", SocketName)
+	sock := filepath.Join(users, "alice", socketName)
 
 	d.ScanUsers()
 	ino := socketIno(t, sock)

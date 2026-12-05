@@ -8,7 +8,7 @@ import (
 
 func TestMihomoConfig(t *testing.T) {
 	n := Node{ID: "proxy-a", Name: "LA", Proxy: json.RawMessage(`{"name":"LA","type":"vless","server":"node.example.com","port":443,"uuid":"u"}`)}
-	b, err := MihomoConfig(n, "")
+	b, err := mihomoConfig(n, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestMihomoConfig(t *testing.T) {
 		t.Errorf("bootstrap = %v", dns["default-nameserver"])
 	}
 	for _, bad := range []string{`{"name":"x","type":"direct"}`, `{"name":"x"}`, `not json`} {
-		if _, err := MihomoConfig(Node{ID: "x", Proxy: json.RawMessage(bad)}, ""); err == nil {
+		if _, err := mihomoConfig(Node{ID: "x", Proxy: json.RawMessage(bad)}, ""); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
 	}
@@ -50,12 +50,12 @@ func TestMihomoConfig(t *testing.T) {
 
 func TestValidID(t *testing.T) {
 	for _, ok := range []string{"proxy-24eae0681ea904255ce79dfe", "a_b-C9"} {
-		if !ValidID(ok) {
+		if !validID(ok) {
 			t.Errorf("rejected %q", ok)
 		}
 	}
 	for _, bad := range []string{"", "../x", "a b", "a/b", strings.Repeat("a", 65), "x;y"} {
-		if ValidID(bad) {
+		if validID(bad) {
 			t.Errorf("accepted %q", bad)
 		}
 	}

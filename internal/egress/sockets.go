@@ -28,8 +28,8 @@ import (
 	"time"
 )
 
-// SocketName is each user's socket inside their directory.
-const SocketName = "egress.sock"
+// socketName is each user's socket inside their directory.
+const socketName = "egress.sock"
 
 // Request asks for a node's namespace with the session's grant from
 // remote-claude-browser. The reply carries the namespace as a file
@@ -90,7 +90,7 @@ func (d *Daemon) ScanUsers() {
 		if cur != nil && cur.inPlace() {
 			continue
 		}
-		s, err := d.listen(name, filepath.Join(d.o.UsersDir, name, SocketName))
+		s, err := d.listen(name, filepath.Join(d.o.UsersDir, name, socketName))
 		d.mu.Lock()
 		if err != nil {
 			if !d.failing[name] {
@@ -195,7 +195,7 @@ func (d *Daemon) handle(user string, c *net.UnixConn) {
 		c.WriteMsgUnix(append(b, '\n'), oob, nil)
 	}
 	var req Request
-	if json.Unmarshal(line, &req) != nil || !ValidID(req.Node) {
+	if json.Unmarshal(line, &req) != nil || !validID(req.Node) {
 		reply(Reply{Error: "bad request"}, -1)
 		return
 	}

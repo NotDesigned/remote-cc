@@ -32,7 +32,7 @@ type harness struct {
 
 func newHarness(t *testing.T, launch string, grace time.Duration) (*harness, *daemon) {
 	h := &harness{t: t, run: t.TempDir()}
-	d, err := newDaemon(DaemonConfig{Run: h.run, Grace: grace, Launch: []string{"sh", "-c", launch},
+	d, err := newDaemon(daemonConfig{Run: h.run, Grace: grace, Launch: []string{"sh", "-c", launch},
 		Log: log.New(testWriter{t}, "daemon: ", log.Lmicroseconds)})
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ func TestGracePeriod(t *testing.T) {
 	networkUp.Store(true)
 	select {
 	case r := <-res:
-		if !errors.Is(r[1].(error), ErrEnded) || !refused.Load() {
+		if !errors.Is(r[1].(error), errEnded) || !refused.Load() {
 			t.Fatalf("client: %v %v", r[0], r[1])
 		}
 	case <-time.After(5 * time.Second):
@@ -293,7 +293,7 @@ func TestGracePeriod(t *testing.T) {
 	}
 }
 
-// A reconnect to an ended session reports ErrEnded right away.
+// A reconnect to an ended session reports errEnded right away.
 func TestReconnectToEndedSession(t *testing.T) {
 	h, d := newHarness(t, `printf 'ready\n'; sleep 60`, time.Minute)
 	res := h.start(time.Minute)

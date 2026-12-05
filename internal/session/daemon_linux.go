@@ -45,8 +45,8 @@ var mountScript string
 // creating a worktree and Claude checking it right after).
 const sshfsOptions = "slave,dir_cache=yes,dcache_timeout=5,attr_timeout=1,entry_timeout=1,negative_timeout=0"
 
-// DaemonConfig describes one session on the server.
-type DaemonConfig struct {
+// daemonConfig describes one session on the server.
+type daemonConfig struct {
 	Run     string // the session's directory: sockets, token, launch.sh
 	Root    string // project directory to mount ("" = no mount, for tests)
 	Prof    string // history profile directory, "" = the account's own
@@ -73,7 +73,7 @@ func Daemon(args []string) int {
 	if os.Getenv(daemonChildEnv) == "" {
 		return spawnDaemon(run)
 	}
-	cfg := DaemonConfig{Run: run, Root: os.Getenv("R"), Prof: os.Getenv("PROF"), Cfg: os.Getenv("CFG"),
+	cfg := daemonConfig{Run: run, Root: os.Getenv("R"), Prof: os.Getenv("PROF"), Cfg: os.Getenv("CFG"),
 		HomeCfg: os.Getenv("HOMECFG"), DefCfg: os.Getenv("DEFCFG"), Shared: os.Getenv("SHARED"), Grace: DefaultGrace,
 		Log: log.New(os.Stderr, "", log.LstdFlags)}
 	ready := os.NewFile(3, "ready")
@@ -130,7 +130,7 @@ func spawnDaemon(run string) int {
 }
 
 type daemon struct {
-	cfg  DaemonConfig
+	cfg  daemonConfig
 	logf func(string, ...any)
 
 	sessL, cmdL net.Listener
@@ -156,7 +156,7 @@ type daemon struct {
 	finished chan struct{}
 }
 
-func newDaemon(cfg DaemonConfig) (*daemon, error) {
+func newDaemon(cfg daemonConfig) (*daemon, error) {
 	if cfg.Grace == 0 {
 		cfg.Grace = DefaultGrace
 	}

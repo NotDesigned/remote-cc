@@ -111,8 +111,8 @@ func lookupExit(url string) (Exit, error) {
 	return Exit{v.IP, v.City, v.Country, v.Timezone.ID}, nil
 }
 
-// ExitAllowed reports whether ip is one of the comma-separated expected IPs.
-func ExitAllowed(ip, expected string) bool {
+// exitAllowed reports whether ip is one of the comma-separated expected IPs.
+func exitAllowed(ip, expected string) bool {
 	if strings.TrimSpace(expected) == "" {
 		return true
 	}
@@ -124,8 +124,8 @@ func ExitAllowed(ip, expected string) bool {
 	return false
 }
 
-// AccountEmail reads `claude auth status --json`.
-func AccountEmail(out []byte) (loggedIn bool, email string) {
+// accountEmail reads `claude auth status --json`.
+func accountEmail(out []byte) (loggedIn bool, email string) {
 	var st struct {
 		LoggedIn bool   `json:"loggedIn"`
 		Email    string `json:"email"`
@@ -134,10 +134,10 @@ func AccountEmail(out []byte) (loggedIn bool, email string) {
 	return st.LoggedIn, st.Email
 }
 
-// CheckAccount compares the account Claude Code is logged in as with the
+// checkAccount compares the account Claude Code is logged in as with the
 // profile's. A stored setup-token logs in without an email, so that account
 // cannot be compared: it passes with a warning.
-func CheckAccount(loggedIn bool, got, want string) (warning string, err error) {
+func checkAccount(loggedIn bool, got, want string) (warning string, err error) {
 	switch {
 	case !loggedIn:
 		return "", fmt.Errorf("this Claude account is not logged in yet; log in as %s first (account login --rcb)", want)
@@ -161,7 +161,7 @@ func check(prog []string) error {
 	if err != nil {
 		return fmt.Errorf("no network through node %s: %v", label, err)
 	}
-	if !ExitAllowed(exit.IP, os.Getenv(EnvExpectIP)) {
+	if !exitAllowed(exit.IP, os.Getenv(EnvExpectIP)) {
 		// remote-cc re-checks the exit with remote-claude-browser and retries once.
 		fmt.Fprintf(os.Stderr, "rcc: node %s exits at %s, but remote-claude-browser recorded %s for this profile; refusing to start\n",
 			label, exit.IP, os.Getenv(EnvExpectIP))
@@ -176,8 +176,8 @@ func check(prog []string) error {
 	}
 	if want := os.Getenv(EnvEmail); want != "" {
 		out, _ := exec.Command(prog[0], "auth", "status", "--json").Output()
-		in, got := AccountEmail(out)
-		warn, err := CheckAccount(in, got, want)
+		in, got := accountEmail(out)
+		warn, err := checkAccount(in, got, want)
 		if err != nil {
 			return err
 		}

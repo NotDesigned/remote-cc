@@ -14,9 +14,9 @@ import (
 // Deployed clients match this text: do not reword it.
 const endedMessage = "the session on the server has ended"
 
-// ErrEnded: the daemon is gone (Claude Code exited, or the grace period ran
+// errEnded: the daemon is gone (Claude Code exited, or the grace period ran
 // out while the connection was down).
-var ErrEnded = errors.New(endedMessage)
+var errEnded = errors.New(endedMessage)
 
 // Dial is `rcc-shim __rcc-dial SOCKET`: it connects ssh's stdio to the
 // session daemon's socket.
@@ -53,7 +53,7 @@ func (stdio) Close() error                { os.Stdin.Close(); return os.Stdout.C
 // helloError turns the daemon's (or __rcc-dial's) refusal into an error.
 func helloError(msg string) error {
 	if strings.Contains(msg, endedMessage) {
-		return ErrEnded
+		return errEnded
 	}
 	return errors.New(msg)
 }

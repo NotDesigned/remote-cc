@@ -25,7 +25,7 @@ func fakeSSH(t *testing.T) Target {
 }
 
 // A shared connection that is up but dead: the probe through it gets no
-// answer within MasterWait; the shared connection is retired ("-O stop":
+// answer within masterWait; the shared connection is retired ("-O stop":
 // sessions riding it go on, new calls connect afresh) and the probe runs on
 // a new one.
 func TestDeadMaster(t *testing.T) {
@@ -52,8 +52,8 @@ exec sh -c "$last"
 	if !c.masterUp {
 		t.Fatal("the shared connection was not seen")
 	}
-	defer func(w time.Duration) { MasterWait = w }(MasterWait)
-	MasterWait = 300 * time.Millisecond
+	defer func(w time.Duration) { masterWait = w }(masterWait)
+	masterWait = 300 * time.Millisecond
 	start := time.Now()
 	f, h, err := c.FactsHeld("echo a=1")
 	if err != nil {

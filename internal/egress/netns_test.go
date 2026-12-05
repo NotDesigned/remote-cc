@@ -8,11 +8,11 @@ import (
 )
 
 func TestLayout(t *testing.T) {
-	a, b := LayoutFor("proxy-a", 0), LayoutFor("proxy-a", 1)
+	a, b := layoutFor("proxy-a", 0), layoutFor("proxy-a", 1)
 	if a == b || a.NS != b.NS {
 		t.Errorf("offset must move only the subnet: %+v %+v", a, b)
 	}
-	if LayoutFor("proxy-a", 0) != a {
+	if layoutFor("proxy-a", 0) != a {
 		t.Error("layout must be stable")
 	}
 	if len(a.HostIf) > 15 {
@@ -25,7 +25,7 @@ func TestLayout(t *testing.T) {
 
 // Everything but Mihomo's marked sockets may leave only through the TUN.
 func TestFirewallClosesTheUplink(t *testing.T) {
-	cmds := setupCommands(LayoutFor("proxy-a", 0))
+	cmds := setupCommands(layoutFor("proxy-a", 0))
 	var joined []string
 	for _, c := range cmds {
 		joined = append(joined, strings.Join(c, " "))
@@ -63,7 +63,7 @@ func TestFirewallClosesTheUplink(t *testing.T) {
 // Teardown deletes the host end explicitly: a namespace a session still
 // holds keeps the veth pair alive past "netns del".
 func TestTeardownDeletesHostLink(t *testing.T) {
-	l := LayoutFor("proxy-a", 0)
+	l := layoutFor("proxy-a", 0)
 	var cmds []string
 	for _, c := range teardownCommands(l) {
 		cmds = append(cmds, strings.Join(c, " "))

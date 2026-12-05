@@ -37,24 +37,24 @@ esac`
 // A shared ssh connection can be up but dead (its network went away while
 // this computer slept, or with a Wi-Fi switch): ssh would wait for it until
 // it gives up on it (about 50 s) and then fail. So through a shared
-// connection, the facts must come within MasterWait; otherwise the shared
+// connection, the facts must come within masterWait; otherwise the shared
 // connection is retired (another session riding it, if only stalled, goes
 // on) and the probe runs again on a new one.
 func (c *Conn) FactsHeld(script string) (map[string]string, *Held, error) {
 	if c.masterUp {
-		f, h, err := c.factsHeld(script, MasterWait)
+		f, h, err := c.factsHeld(script, masterWait)
 		if !errors.Is(err, errMasterSlow) {
 			return f, h, err
 		}
-		c.Logf("the shared ssh connection did not answer within %v; connecting afresh", MasterWait)
+		c.Logf("the shared ssh connection did not answer within %v; connecting afresh", masterWait)
 		c.RetireMaster()
 	}
 	return c.factsHeld(script, 0)
 }
 
-// MasterWait is how long a shared ssh connection has to answer the probe.
+// masterWait is how long a shared ssh connection has to answer the probe.
 // Through a live one the probe takes a few round trips.
-var MasterWait = 4 * time.Second
+var masterWait = 4 * time.Second
 
 var errMasterSlow = errors.New("the shared ssh connection did not answer")
 
@@ -106,7 +106,7 @@ func (c *Conn) factsHeld(script string, wait time.Duration) (map[string]string, 
 				err = errors.New("the server closed the connection")
 			}
 			sw.set(io.Discard)
-			return nil, nil, fmt.Errorf("ssh %s failed: %w%s", c.T.Dest, err, Hint(errBuf.String()))
+			return nil, nil, fmt.Errorf("ssh %s failed: %w%s", c.T.Dest, err, hint(errBuf.String()))
 		}
 	}
 	f := ParseFacts(facts.Bytes())

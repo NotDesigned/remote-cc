@@ -200,7 +200,7 @@ func (d *Daemon) resolve(ctx context.Context, req Request) (Node, string, error)
 		Node   Node
 		UserID string `json:"userId"`
 	}
-	if err := json.Unmarshal(body, &v); err != nil || !ValidID(v.Node.ID) || len(v.Node.Proxy) == 0 {
+	if err := json.Unmarshal(body, &v); err != nil || !validID(v.Node.ID) || len(v.Node.Proxy) == 0 {
 		return Node{}, "", errors.New("unexpected answer from remote-claude-browser")
 	}
 	if v.Node.ID != req.Node {
@@ -454,13 +454,13 @@ func (d *Daemon) reserve(k runtimeKey, n Node) (*nodeRuntime, error) {
 	for {
 		d.gen++
 		seed = layoutSeed(k, d.gen)
-		l = LayoutFor(seed, 0)
+		l = layoutFor(seed, 0)
 		if !d.nameUsed(l) {
 			break
 		}
 	}
 	for off := 1; d.subnets[l.Subnet] != nil; off++ {
-		l = LayoutFor(seed, off)
+		l = layoutFor(seed, off)
 	}
 	rt := &nodeRuntime{key: k, node: n, layout: l, dir: filepath.Join(d.o.StateDir, "nodes", l.NS),
 		run: d.o.Run, spawn: d.o.Spawn, mihomo: d.o.Mihomo, dns: d.o.BootstrapDNS,

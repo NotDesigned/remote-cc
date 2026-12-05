@@ -122,13 +122,13 @@ func (c *Conn) Facts(script string) (map[string]string, error) {
 	cmd.Stderr = io.MultiWriter(os.Stderr, &errBuf)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("ssh %s failed: %w%s", c.T.Dest, err, Hint(errBuf.String()))
+		return nil, fmt.Errorf("ssh %s failed: %w%s", c.T.Dest, err, hint(errBuf.String()))
 	}
 	return ParseFacts(out), nil
 }
 
-// Hint explains ssh errors that have a known remote-cc cause.
-func Hint(sshErr string) string {
+// hint explains ssh errors that have a known remote-cc cause.
+func hint(sshErr string) string {
 	// Through the gateway (ProxyJump), a container that is down shows as the
 	// forwarded connection closing before any ssh banner ("UNKNOWN port 65535").
 	if strings.Contains(sshErr, "stdio forwarding failed") || strings.Contains(sshErr, "open failed: connect failed") ||

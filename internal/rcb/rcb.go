@@ -82,8 +82,8 @@ func linkPath() (string, error) {
 	return filepath.Join(dir, "rcc", "rcb.json"), nil
 }
 
-// ErrNotLinked means `rcb login` has not been run on this machine.
-var ErrNotLinked = errors.New("this machine is not linked to remote-claude-browser; run: rcb login URL")
+// errNotLinked means `rcb login` has not been run on this machine.
+var errNotLinked = errors.New("this machine is not linked to remote-claude-browser; run: rcb login URL")
 
 // Load reads the stored link.
 func Load() (Link, error) {
@@ -93,7 +93,7 @@ func Load() (Link, error) {
 	}
 	b, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
-		return Link{}, ErrNotLinked
+		return Link{}, errNotLinked
 	}
 	if err != nil {
 		return Link{}, err

@@ -16,21 +16,21 @@ func TestExitAllowed(t *testing.T) {
 		{"203.0.113.70", "203.0.113.7", false},
 	}
 	for _, c := range cases {
-		if got := ExitAllowed(c.ip, c.expected); got != c.want {
-			t.Errorf("ExitAllowed(%q, %q) = %v", c.ip, c.expected, got)
+		if got := exitAllowed(c.ip, c.expected); got != c.want {
+			t.Errorf("exitAllowed(%q, %q) = %v", c.ip, c.expected, got)
 		}
 	}
 }
 
 func TestAccountEmail(t *testing.T) {
-	in, email := AccountEmail([]byte(`{"loggedIn": true, "authMethod": "claude.ai", "email": "a@example.com"}` + "\n"))
+	in, email := accountEmail([]byte(`{"loggedIn": true, "authMethod": "claude.ai", "email": "a@example.com"}` + "\n"))
 	if !in || email != "a@example.com" {
 		t.Errorf("got %v %q", in, email)
 	}
-	if in, _ := AccountEmail([]byte(`{"loggedIn": false}`)); in {
+	if in, _ := accountEmail([]byte(`{"loggedIn": false}`)); in {
 		t.Error("logged out read as logged in")
 	}
-	if in, _ := AccountEmail([]byte("garbage")); in {
+	if in, _ := accountEmail([]byte("garbage")); in {
 		t.Error("garbage read as logged in")
 	}
 }
@@ -46,17 +46,17 @@ func TestIs(t *testing.T) {
 }
 
 func TestCheckAccount(t *testing.T) {
-	if w, err := CheckAccount(true, "A@example.com", "a@example.com"); w != "" || err != nil {
+	if w, err := checkAccount(true, "A@example.com", "a@example.com"); w != "" || err != nil {
 		t.Errorf("match: %q %v", w, err)
 	}
-	if _, err := CheckAccount(true, "b@example.com", "a@example.com"); err == nil {
+	if _, err := checkAccount(true, "b@example.com", "a@example.com"); err == nil {
 		t.Error("other account accepted")
 	}
-	if _, err := CheckAccount(false, "", "a@example.com"); err == nil {
+	if _, err := checkAccount(false, "", "a@example.com"); err == nil {
 		t.Error("logged out accepted")
 	}
 	// A stored setup-token: logged in, no email to compare.
-	if w, err := CheckAccount(true, "", "a@example.com"); err != nil || w == "" {
+	if w, err := checkAccount(true, "", "a@example.com"); err != nil || w == "" {
 		t.Errorf("token login: %q %v", w, err)
 	}
 }

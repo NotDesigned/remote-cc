@@ -56,8 +56,8 @@ func Write(path string, data []byte, perm fs.FileMode) error {
 	return nil
 }
 
-// LockTimeout is how long Lock waits for another rcc to finish.
-var LockTimeout = 15 * time.Second
+// lockTimeout is how long Lock waits for another rcc to finish.
+var lockTimeout = 15 * time.Second
 
 // Lock takes an exclusive lock for path (on path+".lock", which stays) and
 // returns its release. The lock goes away with the process, so a crash
@@ -70,7 +70,7 @@ func Lock(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(LockTimeout)
+	deadline := time.Now().Add(lockTimeout)
 	for {
 		got, err := tryLock(f)
 		if err != nil {

@@ -108,7 +108,7 @@ func newRgEnv(t testing.TB, root string, oneWay time.Duration) *rgEnv {
 	if err := os.Symlink(self, e.shim); err != nil {
 		t.Fatal(err)
 	}
-	e.env = append(os.Environ(), EnvSock+"=unix:"+sock, EnvToken+"=tok", EnvRoot+"="+root, EnvRealRg+"="+realRg)
+	e.env = append(os.Environ(), EnvSock+"=unix:"+sock, EnvToken+"=tok", EnvRoot+"="+root, envRealRg+"="+realRg)
 	return e
 }
 

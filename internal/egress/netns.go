@@ -27,9 +27,9 @@ type Layout struct {
 	Subnet string
 }
 
-// LayoutFor derives a runtime's names and addresses from its seed (see
+// layoutFor derives a runtime's names and addresses from its seed (see
 // layoutSeed); offset resolves slot collisions.
-func LayoutFor(seed string, offset int) Layout {
+func layoutFor(seed string, offset int) Layout {
 	sum := sha256.Sum256([]byte(seed))
 	h := hex.EncodeToString(sum[:])
 	slot := (int(binary.BigEndian.Uint16(sum[:2]))+offset)%16382 + 1
@@ -137,7 +137,7 @@ func (r *nodeRuntime) start() error {
 	if err := os.MkdirAll(r.dir, 0o700); err != nil {
 		return err
 	}
-	cfg, err := MihomoConfig(r.node, r.dns)
+	cfg, err := mihomoConfig(r.node, r.dns)
 	if err != nil {
 		return err
 	}

@@ -57,7 +57,7 @@ func TestDialScriptSaysEnded(t *testing.T) {
 	if !strings.Contains(scripts.Get("client/dial.sh"), `"error `+endedMessage+`"`) {
 		t.Fatalf("client/dial.sh does not say %q", "error "+endedMessage)
 	}
-	if !errors.Is(helloError(endedMessage), ErrEnded) {
+	if !errors.Is(helloError(endedMessage), errEnded) {
 		t.Fatal("helloError does not recognise the ended message")
 	}
 }

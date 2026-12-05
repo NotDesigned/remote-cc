@@ -12,9 +12,9 @@ import (
 	"remote-cc/internal/proto"
 )
 
-// EnvRealRg is B's own ripgrep on PATH (may be empty), for searches that do
+// envRealRg is B's own ripgrep on PATH (may be empty), for searches that do
 // not run on A.
-const EnvRealRg = "RCC_REAL_RG"
+const envRealRg = "RCC_REAL_RG"
 
 // Rg is the B-side `rg` that Claude Code runs for Grep, Glob and its file
 // index (USE_BUILTIN_RIPGREP=0 makes it take rg from PATH, see launch.sh).
@@ -233,7 +233,7 @@ func execLocalRg(args []string) int {
 		err := syscall.Exec(exe, append([]string{"rg", "--no-config"}, args...), os.Environ())
 		return fail("exec %s: %v", exe, err)
 	}
-	if real := os.Getenv(EnvRealRg); real != "" {
+	if real := os.Getenv(envRealRg); real != "" {
 		err := syscall.Exec(real, append([]string{"rg"}, args...), os.Environ())
 		return fail("exec %s: %v", real, err)
 	}

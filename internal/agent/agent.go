@@ -27,7 +27,7 @@ import (
 type Options struct {
 	Token string
 	// Shell is the bash-compatible shell used to run commands. Empty means
-	// auto-detect (see FindShell).
+	// auto-detect (see findShell).
 	Shell string
 	// Logger receives one line per command; nil disables logging.
 	Logger *log.Logger
@@ -45,7 +45,7 @@ func New(opt Options) (*Agent, error) {
 	sh := opt.Shell
 	if sh == "" {
 		var err error
-		if sh, err = FindShell(); err != nil {
+		if sh, err = findShell(); err != nil {
 			return nil, err
 		}
 	}
@@ -280,8 +280,8 @@ func summarize(s string) string {
 	return s
 }
 
-// FindShell locates a bash-compatible shell. $RCC_SHELL wins.
-func FindShell() (string, error) {
+// findShell locates a bash-compatible shell. $RCC_SHELL wins.
+func findShell() (string, error) {
 	if s := os.Getenv("RCC_SHELL"); s != "" {
 		return s, nil
 	}

@@ -455,7 +455,7 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 			return r.done, nil
 		}
 		cfg.Logf("reconnect attempt %d: %v", attempt+1, r.err)
-		if errors.Is(r.err, ErrEnded) {
+		if errors.Is(r.err, errEnded) {
 			status.final(endedMessage)
 			return nil, r.err
 		}

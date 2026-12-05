@@ -33,10 +33,10 @@ var privateV4 = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/
 	"172.16.0.0/12", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"}
 var privateV6 = []string{"::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "fc00::/7", "fe80::/10", "ff00::/8"}
 
-// MihomoConfig is the fixed Mihomo configuration for one node: a TUN whose
+// mihomoConfig is the fixed Mihomo configuration for one node: a TUN whose
 // traffic all goes to the node, DNS resolved through the node, and private
 // destinations refused.
-func MihomoConfig(n Node, bootstrapDNS string) ([]byte, error) {
+func mihomoConfig(n Node, bootstrapDNS string) ([]byte, error) {
 	var proxy map[string]any
 	if err := json.Unmarshal(n.Proxy, &proxy); err != nil {
 		return nil, fmt.Errorf("node %s: %w", n.ID, err)
@@ -96,8 +96,8 @@ func MihomoConfig(n Node, bootstrapDNS string) ([]byte, error) {
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-// ValidID reports whether s is safe as a node id (also used in names and paths).
-func ValidID(s string) bool {
+// validID reports whether s is safe as a node id (also used in names and paths).
+func validID(s string) bool {
 	if s == "" || len(s) > 64 {
 		return false
 	}
