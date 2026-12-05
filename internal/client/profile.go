@@ -41,7 +41,7 @@ func machineProfile() (string, error) {
 	var p string
 	err = atomicfile.Update(f, 0o600, func(old []byte) ([]byte, error) {
 		if p = strings.TrimSpace(string(old)); validProfile(p) {
-			return old, nil // another rcc made it first
+			return old, nil // another rcc made it first; Update leaves it alone
 		}
 		p = sanitizeHost() + "-" + remote.RandHex(4)
 		return []byte(p + "\n"), nil

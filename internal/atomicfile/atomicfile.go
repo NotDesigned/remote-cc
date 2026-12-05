@@ -5,6 +5,7 @@
 package atomicfile
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -88,7 +89,11 @@ func Lock(path string) (func(), error) {
 }
 
 // Update replaces path with what fn makes of its current content (nil if
-// it does not exist), under the lock. fn returning an error changes nothing.
+// it does not exist), under the lock. fn returning an error, or returning an
+// existing file's content unchanged (often because another rcc made the
+// change first), changes nothing. The no-op write is not just wasted: on
+// Windows, renaming over a file another process is reading fails with
+// "Access is denied", since Go's os.ReadFile opens without FILE_SHARE_DELETE.
 func Update(path string, perm fs.FileMode, fn func(old []byte) ([]byte, error)) error {
 	unlock, err := Lock(path)
 	if err != nil {
@@ -96,12 +101,16 @@ func Update(path string, perm fs.FileMode, fn func(old []byte) ([]byte, error)) 
 	}
 	defer unlock()
 	old, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	exists := err == nil
+	if !exists && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	b, err := fn(old)
 	if err != nil {
 		return err
+	}
+	if exists && bytes.Equal(b, old) {
+		return nil
 	}
 	return Write(path, b, perm)
 }
