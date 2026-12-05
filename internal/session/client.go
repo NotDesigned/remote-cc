@@ -35,17 +35,23 @@ type ClientConfig struct {
 
 	// Hangup ends Claude Code (SIGHUP to it on the server).
 	Hangup <-chan struct{}
-	Grace  time.Duration
-	Logf   func(string, ...any)
+	// Grace is the daemon's grace period (default DefaultGrace): reconnect
+	// gives up a minute after it. It is not sent to the daemon, which keeps
+	// its own default, so rcc leaves it at DefaultGrace.
+	Grace time.Duration
+	Logf  func(string, ...any)
 	// Backoff is the wait before each reconnect attempt; default none for
 	// the first, then 1s, 2s, 4s, 8s, then 10s.
 	Backoff func(attempt int) time.Duration
-	// Reconnecting is called before a new connection is tried, with the
+	// Reconnecting is called once per outage, before its first attempt,
+	// and before each attempt alongside a quiet connection, with the
 	// reason: ErrQuiet when nothing was heard for QuietAfter (the old
 	// connection stays and may yet carry on: the shared ssh connection must
 	// not be ended, only kept from carrying new ones), or why the connection
 	// was lost (resume.ErrSilent: nothing was heard for too long, so the
-	// shared ssh connection is most likely dead too).
+	// shared ssh connection is most likely dead too). An outage that starts
+	// while an attempt alongside is under way skips the call: that attempt
+	// was announced with ErrQuiet.
 	Reconnecting func(reason error)
 	// QuietAfter: once nothing was heard for this long, a new connection is
 	// tried alongside the quiet one, and takes over once the daemon answers
@@ -60,6 +66,9 @@ type ClientConfig struct {
 
 // ErrQuiet: nothing was heard for a while (ClientConfig.QuietAfter).
 var ErrQuiet = errors.New("nothing heard for a while")
+
+// errLostWhileEnding: the connection was lost after a hangup was asked for.
+var errLostWhileEnding = errors.New("connection lost while ending the session")
 
 // DefaultQuietAfter is ClientConfig.QuietAfter's default: three pings
 // missed. A lossy link stalls TCP about this long now and then; whichever of
@@ -186,66 +195,18 @@ func Run(cfg ClientConfig) (int, error) {
 		}()
 	}
 
-	// Ctrl-C while disconnected asks reconnect to give up. The check and the
-	// request happen under mu, and the main loop clears both under mu once
-	// reconnected: a Ctrl-C racing the reconnect can neither end the next
-	// disconnect at once nor stop the keyboard from reaching Claude Code.
-	var (
-		mu           sync.Mutex
-		disconnected bool
-	)
-	abort := make(chan struct{}, 1)
-	go func() { // keyboard → Claude Code
-		buf := make([]byte, 32<<10)
-		for {
-			n, err := cfg.Stdin.Read(buf)
-			if n > 0 {
-				mu.Lock()
-				giveUp := disconnected && bytes.IndexByte(buf[:n], 3) >= 0
-				if giveUp {
-					select {
-					case abort <- struct{}{}:
-					default:
-					}
-				}
-				mu.Unlock()
-				if !giveUp && pc.Write(tData, buf[:n]) != nil {
-					return
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
-	type result struct {
-		code int
-		err  error
-	}
+	gate := newCtrlC()
+	go forwardKeys(cfg.Stdin, pc, gate)
 	results := make(chan result, 1)
-	go func() { // Claude Code's terminal → this terminal
-		for {
-			f, err := pc.Read()
-			if err != nil {
-				results <- result{1, fmt.Errorf("the session ended unexpectedly: %w", err)}
-				return
-			}
-			switch f.Type {
-			case tData:
-				stdout.Write(f.Payload)
-			case tExit:
-				var e Exit
-				json.Unmarshal(f.Payload, &e)
-				results <- result{e.Code, nil}
-				return
-			case tError:
-				results <- result{1, errors.New(string(f.Payload))}
-				return
-			}
-		}
-	}()
+	go func() { results <- readTerminal(pc, stdout) }()
 
+	// redrawAfterStatus ends the status line. If it was shown, it took a
+	// line of the screen: Claude Code draws its interface again.
+	redrawAfterStatus := func() {
+		if status.end() {
+			pc.Write(tRedraw, nil)
+		}
+	}
 	// A new connection tried alongside a quiet one (see QuietAfter).
 	var (
 		early     chan attachResult
@@ -258,9 +219,7 @@ func Run(cfg ClientConfig) (int, error) {
 	quietOver := func() {
 		if quiet {
 			quiet = false
-			if status.end() {
-				pc.Write(tRedraw, nil)
-			}
+			redrawAfterStatus()
 		}
 	}
 	if cfg.QuietAfter > 0 {
@@ -311,28 +270,105 @@ func Run(cfg ClientConfig) (int, error) {
 			hangup = nil
 			pc.Write(tHangup, nil)
 		case <-done:
-			mu.Lock()
-			disconnected = true
-			mu.Unlock()
+			gate.lost()
 			cfg.Logf("connection lost: %v", link.LastError())
-			next, err := reconnect(cfg, link, status, abort, hangup, netChanged, early)
+			next, err := reconnect(cfg, link, status, gate.abort, hangup, netChanged, early)
 			early, quiet = nil, false
 			if err != nil {
 				return 1, err
 			}
 			done = next
-			if status.end() {
-				// The status took a line of the screen: have Claude
-				// Code draw its interface again.
-				pc.Write(tRedraw, nil)
-			}
-			mu.Lock()
-			disconnected = false
-			select { // a Ctrl-C that lost the race to the reconnect
-			case <-abort:
-			default:
-			}
-			mu.Unlock()
+			redrawAfterStatus()
+			gate.reconnected()
+		}
+	}
+}
+
+// ctrlC is the Ctrl-C gate: Ctrl-C while disconnected asks reconnect to
+// give up (on abort); otherwise it reaches Claude Code. The check and the
+// request happen under mu, and the main loop clears both under mu once
+// reconnected: a Ctrl-C racing the reconnect can neither end the next
+// disconnect at once nor stop the keyboard from reaching Claude Code.
+type ctrlC struct {
+	mu           sync.Mutex
+	disconnected bool
+	abort        chan struct{}
+}
+
+func newCtrlC() *ctrlC { return &ctrlC{abort: make(chan struct{}, 1)} }
+
+// swallow reports whether keyboard input p is a request to give up (a
+// Ctrl-C while disconnected), and passes the request on; such input does
+// not go to Claude Code.
+func (g *ctrlC) swallow(p []byte) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	giveUp := g.disconnected && bytes.IndexByte(p, 3) >= 0
+	if giveUp {
+		select {
+		case g.abort <- struct{}{}:
+		default:
+		}
+	}
+	return giveUp
+}
+
+// lost: the connection is down, before reconnecting.
+func (g *ctrlC) lost() {
+	g.mu.Lock()
+	g.disconnected = true
+	g.mu.Unlock()
+}
+
+// reconnected: the connection is back. A Ctrl-C that lost the race to the
+// reconnect is dropped.
+func (g *ctrlC) reconnected() {
+	g.mu.Lock()
+	g.disconnected = false
+	select {
+	case <-g.abort:
+	default:
+	}
+	g.mu.Unlock()
+}
+
+// forwardKeys sends the keyboard to Claude Code, but for a Ctrl-C during an
+// outage (see ctrlC).
+func forwardKeys(stdin io.Reader, pc *proto.Conn, g *ctrlC) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := stdin.Read(buf)
+		if n > 0 && !g.swallow(buf[:n]) && pc.Write(tData, buf[:n]) != nil {
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+type result struct {
+	code int
+	err  error
+}
+
+// readTerminal copies Claude Code's terminal to out until the session
+// ends, and tells how it ended.
+func readTerminal(pc *proto.Conn, out io.Writer) result {
+	for {
+		f, err := pc.Read()
+		if err != nil {
+			return result{1, fmt.Errorf("the session ended unexpectedly: %w", err)}
+		}
+		switch f.Type {
+		case tData:
+			out.Write(f.Payload)
+		case tExit:
+			var e Exit
+			json.Unmarshal(f.Payload, &e)
+			return result{e.Code, nil}
+		case tError:
+			return result{1, errors.New(string(f.Payload))}
 		}
 	}
 }
@@ -390,7 +426,7 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 			case <-abort:
 				return gaveUp()
 			case <-hangup:
-				return nil, errors.New("connection lost while ending the session")
+				return nil, errLostWhileEnding
 			case <-netChanged:
 			case <-time.After(wait):
 			}
@@ -412,7 +448,7 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 		case <-abort: // the attempt goes on; Run's end closes link
 			return gaveUp()
 		case <-hangup:
-			return nil, errors.New("connection lost while ending the session")
+			return nil, errLostWhileEnding
 		}
 		if r.err == nil {
 			cfg.Logf("reconnected after %d attempt(s), %v", attempt+1, time.Since(start).Round(time.Millisecond))
@@ -420,7 +456,7 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 		}
 		cfg.Logf("reconnect attempt %d: %v", attempt+1, r.err)
 		if errors.Is(r.err, ErrEnded) {
-			status.final("the session on the server has ended")
+			status.final(endedMessage)
 			return nil, r.err
 		}
 		if time.Now().After(giveUp) {

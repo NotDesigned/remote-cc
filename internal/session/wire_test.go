@@ -3,8 +3,12 @@ package session
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
+	"strings"
 	"testing"
+
+	"remote-cc/internal/scripts"
 )
 
 type recordWrites struct {
@@ -44,5 +48,16 @@ func TestWholeFrames(t *testing.T) {
 		if !bytes.Equal(r.calls[i], want[i]) {
 			t.Fatalf("write %d: %x, want %x", i, r.calls[i], want[i])
 		}
+	}
+}
+
+// dial.sh says the session has ended in the words helloError (and every
+// deployed client) recognises.
+func TestDialScriptSaysEnded(t *testing.T) {
+	if !strings.Contains(scripts.Get("client/dial.sh"), `"error `+endedMessage+`"`) {
+		t.Fatalf("client/dial.sh does not say %q", "error "+endedMessage)
+	}
+	if !errors.Is(helloError(endedMessage), ErrEnded) {
+		t.Fatal("helloError does not recognise the ended message")
 	}
 }

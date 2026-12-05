@@ -267,16 +267,14 @@ func (d *daemon) transport(c net.Conn) {
 		}
 		d.mux, newMux = mux, mux
 	}
+	d.attaches++
+	n := d.attaches
+	d.detachedAt = time.Time{}
 	d.mu.Unlock()
 	if newMux != nil {
 		close(d.muxReady)
 		go d.acceptStreams(newMux)
 	}
-	d.mu.Lock()
-	d.attaches++
-	n := d.attaches
-	d.detachedAt = time.Time{}
-	d.mu.Unlock()
 	// No redraw here: the stream resumed where it was, so the screen is
 	// as Claude Code left it (rcc asks for one if it printed on it).
 	d.logf("connected (%d)", n)
@@ -428,19 +426,22 @@ func (d *daemon) terminal(st *yamux.Stream) {
 		st.Close()
 		return
 	}
+	// fail tells rcc why the session could not start, waits until it has
+	// read that, and ends the session.
+	fail := func(msg, reason string) {
+		pc.Write(tError, []byte(msg))
+		d.waitClosed(st)
+		d.end(reason)
+	}
 	select {
 	case <-d.mounted:
 	case msg := <-d.mountErr:
-		pc.Write(tError, []byte(msg))
-		d.waitClosed(st)
-		d.end("mount failed")
+		fail(msg, "mount failed")
 		return
 	}
 	master, slave, err := openPTY()
 	if err != nil {
-		pc.Write(tError, []byte("pseudo-terminal: "+err.Error()))
-		d.waitClosed(st)
-		d.end("no pseudo-terminal")
+		fail("pseudo-terminal: "+err.Error(), "no pseudo-terminal")
 		return
 	}
 	setSize(master, open.Size)
@@ -451,9 +452,7 @@ func (d *daemon) terminal(st *yamux.Stream) {
 	if err := cmd.Start(); err != nil {
 		slave.Close()
 		master.Close()
-		pc.Write(tError, []byte("starting Claude Code: "+err.Error()))
-		d.waitClosed(st)
-		d.end("launch failed")
+		fail("starting Claude Code: "+err.Error(), "launch failed")
 		return
 	}
 	slave.Close()
@@ -501,9 +500,9 @@ func (d *daemon) terminal(st *yamux.Stream) {
 		}
 	}()
 
-	err = cmd.Wait()
+	cmd.Wait()
 	close(d.claudeDone)
-	code := exitCode(cmd.ProcessState, err)
+	code := exitCode(cmd.ProcessState)
 	d.logf("Claude Code exited: %d", code)
 	select { // what it printed last; background children may keep the terminal open
 	case <-output:
@@ -608,6 +607,9 @@ func removeRun(run, root string) {
 	os.RemoveAll(run)
 }
 
+// terminalEnv is Claude Code's environment: the daemon's own (base) with
+// the terminal's variables taken from rcc (from; only TerminalEnv, as ssh
+// -t would pass them), TERM defaulting to xterm-256color.
 func terminalEnv(base []string, from map[string]string) []string {
 	keep := map[string]bool{}
 	for _, k := range TerminalEnv {
@@ -620,28 +622,18 @@ func terminalEnv(base []string, from map[string]string) []string {
 			env = append(env, kv)
 		}
 	}
-	if from["TERM"] == "" {
-		from = mapWith(from, "TERM", "xterm-256color")
-	}
-	for k, v := range from {
-		if keep[k] && v != "" {
+	for _, k := range TerminalEnv {
+		if v := from[k]; v != "" {
 			env = append(env, k+"="+v)
 		}
+	}
+	if from["TERM"] == "" {
+		env = append(env, "TERM=xterm-256color")
 	}
 	return env
 }
 
-func mapWith(m map[string]string, k, v string) map[string]string {
-	n := map[string]string{k: v}
-	for a, b := range m {
-		if a != k {
-			n[a] = b
-		}
-	}
-	return n
-}
-
-func exitCode(ps *os.ProcessState, err error) int {
+func exitCode(ps *os.ProcessState) int {
 	if ps == nil {
 		return 1
 	}

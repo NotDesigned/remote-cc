@@ -21,7 +21,7 @@ func TestAckRidesWithReply(t *testing.T) {
 	go writeFrame(y, fResume, u64(0))
 	errs := make(chan error, 1)
 	go func() { _, err := a.Attach(x); errs <- err }()
-	if typ, _, err := readFrame(y); err != nil || typ != fResume {
+	if typ, _, err := readFrame(y, nil); err != nil || typ != fResume {
 		t.Fatal(typ, err)
 	}
 	if err := <-errs; err != nil {
@@ -34,7 +34,7 @@ func TestAckRidesWithReply(t *testing.T) {
 	frames := make(chan frame, 16)
 	go func() {
 		for {
-			typ, p, err := readFrame(y)
+			typ, p, err := readFrame(y, nil)
 			if err != nil {
 				close(frames)
 				return
@@ -104,7 +104,7 @@ func TestProbe(t *testing.T) {
 	x, y := net.Pipe()
 	go writeFrame(y, fResume, u64(0))
 	go func() { // the other side reads, but never answers
-		readFrame(y)
+		readFrame(y, nil)
 		io.Copy(io.Discard, y)
 	}()
 	c := New(Options{ProbeWait: 300 * time.Millisecond})

@@ -76,6 +76,16 @@ func (s *statusLine) draw() {
 	s.shown, s.touched = true, true
 }
 
+// stop ends the outage and erases the status; s.mu is held.
+func (s *statusLine) stop() {
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.showAt = time.Time{}
+	s.clear()
+}
+
 // clear erases the status if it is on the screen; s.mu is held.
 func (s *statusLine) clear() {
 	if s.shown {
@@ -90,11 +100,7 @@ func (s *statusLine) clear() {
 func (s *statusLine) end() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.timer != nil {
-		s.timer.Stop()
-	}
-	s.showAt = time.Time{}
-	s.clear()
+	s.stop()
 	return s.touched
 }
 
@@ -102,11 +108,7 @@ func (s *statusLine) end() bool {
 func (s *statusLine) final(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.timer != nil {
-		s.timer.Stop()
-	}
-	s.showAt = time.Time{}
-	s.clear()
+	s.stop()
 	io.WriteString(s.out, "\r\nrcc: "+msg+"\r\n")
 }
 

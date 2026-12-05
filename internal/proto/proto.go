@@ -1,8 +1,14 @@
 // Package proto defines the framed wire protocol spoken between rcc-shim (on
-// machine B) and the rcc agent (on machine A) over the reverse-forwarded socket.
+// machine B, the server) and the rcc agent (on machine A, the user's
+// computer). rcc-shim connects to the session daemon's command socket
+// (RUN/s); the daemon relays each connection to rcc as a yamux stream of its
+// own (internal/session), where the agent answers it. With `serve`, a debug
+// command, the agent listens on its own instead, and any socket that reaches
+// it will do (RCC_SOCK).
 //
 // Each frame is: type (1 byte) | length (4 bytes, big endian) | payload.
-// One connection carries exactly one command.
+// One connection carries exactly one command. internal/session's terminal
+// stream uses the same framing (Conn) with frame types of its own.
 package proto
 
 import (

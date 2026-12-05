@@ -20,6 +20,7 @@ func muxPair(t testing.TB) (client, server *yamux.Session) {
 // delayConn delivers what is written to it after d.
 type delayConn struct {
 	net.Conn
+	d  time.Duration
 	ch chan delayed
 }
 
@@ -32,7 +33,7 @@ func newDelayConn(c net.Conn, d time.Duration) net.Conn {
 	if d == 0 {
 		return c
 	}
-	dc := &delayConn{Conn: c, ch: make(chan delayed, 1<<16)}
+	dc := &delayConn{Conn: c, d: d, ch: make(chan delayed, 1<<16)}
 	go func() {
 		for x := range dc.ch {
 			time.Sleep(time.Until(x.at))
@@ -41,17 +42,13 @@ func newDelayConn(c net.Conn, d time.Duration) net.Conn {
 			}
 		}
 	}()
-	_ = d
-	return &delayWriter{dc, d}
+	return dc
 }
 
-type delayWriter struct {
-	*delayConn
-	d time.Duration
-}
-
-func (w *delayWriter) Write(p []byte) (int, error) {
-	w.ch <- delayed{time.Now().Add(w.d), append([]byte(nil), p...)}
+// Write queues a copy of p: the caller may reuse p once Write returns (the
+// resumable stream does).
+func (dc *delayConn) Write(p []byte) (int, error) {
+	dc.ch <- delayed{time.Now().Add(dc.d), append([]byte(nil), p...)}
 	return len(p), nil
 }
 

@@ -146,7 +146,7 @@ func TestSilentTransport(t *testing.T) {
 	defer a.Close()
 	x, y := net.Pipe()
 	go func() { // the other side answers the handshake, then says nothing
-		readFrame(y)
+		readFrame(y, nil)
 		writeFrame(y, fResume, u64(0))
 		io.Copy(io.Discard, y)
 	}()
