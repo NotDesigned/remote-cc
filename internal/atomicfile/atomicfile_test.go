@@ -1,6 +1,7 @@
 package atomicfile
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,5 +72,33 @@ func TestUpdateErrorChangesNothing(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); string(b) != "keep" {
 		t.Fatalf("changed: %q", b)
+	}
+}
+
+// An unchanged result leaves the file alone, even while another process
+// reads it: on Windows, renaming over a file open for reading fails.
+func TestUpdateUnchangedKeepsFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	os.WriteFile(p, []byte("same\n"), 0o600)
+	before, _ := os.Stat(p)
+	r, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := Update(p, 0o600, func(old []byte) ([]byte, error) { return bytes.Clone(old), nil }); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(p)
+	if !os.SameFile(before, after) {
+		t.Fatal("an unchanged file was replaced")
+	}
+	// A missing file is still created, even with empty content.
+	q := filepath.Join(filepath.Dir(p), "new")
+	if err := Update(q, 0o600, func(old []byte) ([]byte, error) { return old, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(q); err != nil {
+		t.Fatal("a missing file was not created")
 	}
 }

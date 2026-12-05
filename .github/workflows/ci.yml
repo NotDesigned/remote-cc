@@ -46,7 +46,9 @@ jobs:
         run: |
           command -v rg && exit 0
           if [ "$RUNNER_OS" = macOS ]; then brew install ripgrep; else choco install ripgrep -y --no-progress; fi
-      - run: go test -v ./internal/agent ./internal/procjob ./internal/pathmap ./internal/shim ./internal/cli
+      - run: go test -v ./internal/agent ./internal/procjob ./internal/pathmap ./internal/shim ./internal/cli ./internal/atomicfile
+      - name: machine profile (first runs racing; Windows file sharing)
+        run: go test -v -run 'MachineProfile|ValidProfile' ./internal/client
 
   shellcheck:
     runs-on: ubuntu-latest
