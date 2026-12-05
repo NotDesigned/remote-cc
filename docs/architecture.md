@@ -70,9 +70,9 @@ remote-cc 和守护进程之间的字节流可以换底下的 ssh 连接（`inte
 
 Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把整串命令作为一个参数交给这个前缀程序。前缀是 `rcc-shim`，它：
 
-1. 把命令串、cwd 和 Claude 为命令设置的变量（`CLAUDE*`、`TERM` 等）发给电脑。容器的 PATH、HOME 不带过去。
+1. 把命令串、cwd 和 Claude 为命令设置的变量（`CLAUDE*`、`TERM` 等）发给电脑。容器的 PATH、HOME 不带过去；登录凭据（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY` 等，`internal/shim/shim.go` 的 `secretEnv`）任何会话都不带过去。
 2. 改写命令：去掉加载容器 shell 快照的那一句（电脑上用自己的环境）；Claude 用来追踪 cwd 的 `pwd -P >| <文件>` 改为在电脑上记录，执行完由 shim 写回容器里的原路径。因为是同路径挂载，电脑上的 cwd 在容器里同样有效。
-3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发，shim 断开时电脑上结束整个进程组。
+3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），shim 断开时电脑上结束整个进程组。
 
 电脑上用 `bash -c` 执行（不加 `-l`），直接继承启动 remote-cc 时的环境。Windows 上用 Git for Windows 的 bash，避开 `System32\bash.exe`（那是 WSL 的启动器）；命令有自己的隐藏控制台，并先切换到 UTF-8 代码页。
 
@@ -93,7 +93,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 - sshfs 跑在 `unshare -m` 创建的私有挂载命名空间里，claude 经 `nsenter` 进入同一个命名空间。容器的全局文件系统视图不受影响，同一路径即使已经存在也不会被覆盖。这要求容器里是 root，并有 `unshare`、`nsenter`。
 - 挂载参数见 `internal/session/daemon_linux.go`：用 `uid`、`gid` 把文件显示为容器当前用户所有；属性缓存 1 秒，「不存在」不缓存（Claude 经 git 在电脑上建好的目录要马上可见），目录缓存 5 秒（一次 READDIR 带回所有条目的属性，关掉会让大目录慢很多）。
-- SFTP 服务支持 posix-rename、statvfs、hardlink，相对链接的目标原样保存，忽略 chown。
+- SFTP 服务支持 posix-rename、statvfs（Linux、macOS）、hardlink，相对链接的目标原样保存，忽略 chown。
 
 ## Claude 账号和历史档案
 
@@ -134,7 +134,7 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 
 - **会话授权**：出口主机手里没有节点列表。每次启动会话，remote-cc 用客户端令牌向 RCB 要一份会话授权，经用户容器交给 `rcc-egress`；`rcc-egress` 用主机令牌向 RCB 兑换，得到这个节点的完整配置。授权的内容、有效期和兑换规则由 RCB 定义，见 [RCB：会话授权](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#grants) 和 [RCB：接口](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#api)。
 - **命名空间**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间，各有自己的 Mihomo，不同服务器用户即使用同一个节点也不共用连接和 DNS 缓存。命名空间里唯一的默认路由是连到节点的 Mihomo TUN；只有 Mihomo 自己的连接（带路由标记）能用通往外网的 veth，防火墙拒绝其他一切，所以 Mihomo 停止时命名空间没有任何出口，不会退回直连。DNS 由 TUN 接管，经节点解析；IPv6 只允许 Mihomo 自己使用（`internal/egress/netns.go`）。数量上限见 [deploy/README.md](../deploy/README.md#egress-host)。
-- **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、它启动的 MCP 服务器、WebFetch 和遥测都只能经节点出网。Bash 命令和文件照常在电脑上；Claude 的登录凭据（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY` 等）不随命令转发到电脑。
+- **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、它启动的 MCP 服务器、WebFetch 和遥测都只能经节点出网。Bash 命令和文件照常在电脑上，登录凭据不带过去（见上文[命令通道](#命令通道)）。
 - **socket**：每个用户容器只挂载自己的 `<数据目录>/egress/users/<用户名>`。socket 先在只有 `rcc-egress` 能写的目录里建好，再移进去，用户放进去的符号链接不会被跟随。
 - **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
 - 会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、为新节点腾位置时被停止，或出口主机重启。
