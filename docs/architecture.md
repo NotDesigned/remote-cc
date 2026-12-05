@@ -106,7 +106,8 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 - **一个镜像**：网关和用户容器用同一个镜像（`deploy/Dockerfile`，debian-slim 加 openssh-server、sshfs、fuse3、git 和固定版本的 Claude Code），靠 `RCC_ROLE=gateway` 区分角色。Claude Code 的自动更新经 managed settings 关闭。
 - **网关**：标准 OpenSSH，独占唯一的对外端口。`rcc-gateway-sync` 按服务器用户名单维护网关上的 Linux 账号，每个账号只有 `PermitOpen rcc-<用户名>:22`，不能分配 TTY，也不能做其他转发。账号唯一能执行的程序是 `rcc-gateway-cmd`，它只能读网关的主机公钥，以及为调用者自己登记设备邀请码（经 sudo 调用 `rcc-self-invite`，sudoers 只放行这一个程序）。
-- **用户容器**：每个服务器用户一个容器 `rcc-<用户名>`，挂在私有网络上，没有发布的端口。它只挂载自己的数据目录、公钥文件和出口主机 socket 目录。sshd 只允许密钥登录，只放行 unix socket 的反向转发：`AllowTcpForwarding remote` 加 `PermitListen none`，因为 `AllowTcpForwarding no` 会连 unix socket 的反向转发一起拒绝。
+- **用户容器**：每个服务器用户一个容器 `rcc-<用户名>`，挂在私有网络上，没有发布的端口。它只挂载自己的数据目录、公钥文件和出口主机 socket 目录。sshd 只允许密钥登录。会话不用任何转发，终端、文件和命令都走那一条 ssh 通道（见上文「两条通道」）。
+- **反向转发**：用户容器的 sshd 仍然只放行 unix socket 的反向转发，供 0.7.0 以前的 remote-cc 和手动调试 `remote-cc serve` 使用（见 [CHANGELOG.md](../CHANGELOG.md)）。设置是 `AllowTcpForwarding remote` 加 `PermitListen none`，因为 `AllowTcpForwarding no` 会连 unix socket 的反向转发一起拒绝。
 - **公钥**：每个服务器用户的公钥在宿主机上只有一份。网关只读地挂载它用于认证；用户容器也用它认证，所以即使绕过网关的路由，别人的容器也不接受这把密钥。
 - **邀请码**：内含一把一次性密钥，分成两半，都带 `expiry-time`。网关这一半在用户容器看不到的 `<数据目录>/invites/<用户名>`，只能跳转到 `rcc-<用户名>:22`；容器这一半只能执行 `rcc-enroll`，没有任何转发。`rcc-enroll` 只接受一行不带选项的公钥，登记后删除这把一次性密钥。
 - **compose 项目名**：每个容器显式使用项目名 `rcc-<用户名>`，网关使用实例的网络名；所有操作前检查同名容器是否属于本实例，从不使用 `--remove-orphans`。

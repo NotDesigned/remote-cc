@@ -15,7 +15,10 @@ MaxAuthTries 3
 LoginGraceTime 20
 MaxStartups 10:30:60
 
-# rcc needs exactly one kind of forwarding: a remote unix socket (-R).
+# Current rcc uses no forwarding at all: a session's terminal, files and
+# commands all run over its ssh channel. Remote unix-socket forwards (-R)
+# stay allowed only for rcc < 0.7.0 clients, which still use one, and for
+# forwarding a `remote-cc serve` socket by hand when debugging.
 # OpenSSH quirk: "AllowTcpForwarding no" also refuses remote *unix socket*
 # forwards (both share the remote-forward permission check). So allow remote
 # forwarding and deny every TCP listen with "PermitListen none"; socket paths
