@@ -8,7 +8,7 @@
 电脑（运行 remote-cc） ──ssh──► 服务器（网关，以及每个服务器用户一个容器，容器里运行 Claude Code）
 ```
 
-一台服务器可以给多个人用：每人一个容器，整台服务器只开一个端口，用一次性邀请码加人。还可以连接 [Remote Claude Browser（RCB）](https://github.com/NotDesigned/remote-claude-browser)，用浏览器配置的 Claude 账号和出口运行 Claude Code。原理见 [docs/architecture.md](docs/architecture.md)。
+一台服务器可以给多个人用：每人一个容器，整台服务器只开一个端口，用一次性邀请码加人。还可以连接 [Remote Claude Browser（RCB）](https://github.com/NotDesigned/remote-claude-browser)，用浏览器配置的 Claude 账号和出口运行 Claude Code。原本调用 `claude` 的程序（SDK、编辑器插件、脚本）也能经 remote-cc 在容器里运行 Claude Code，见 [docs/usage.md](docs/usage.md#claude)。原理见 [docs/architecture.md](docs/architecture.md)。
 
 ## 安装
 
@@ -81,7 +81,7 @@ cd ~/proj && remote-cc <服务器>-cc   # 开始使用
 
 | 读者 | 文档 | 内容 |
 | --- | --- | --- |
-| 使用者 | [docs/usage.md](docs/usage.md) | 会话、Claude 账号、历史档案、设备、更新、连接 RCB、排查 |
+| 使用者 | [docs/usage.md](docs/usage.md) | 会话、当作 claude 命令使用、Claude 账号、历史档案、设备、更新、连接 RCB、排查 |
 | 部署者 | [deploy/README.md](deploy/README.md) | 部署服务器、用户、更新、迁移、目录、备份、出口主机、排查 |
 | 升级的人 | [CHANGELOG.md](CHANGELOG.md) | 各版本的变化和升级步骤 |
 | 开发者 | [docs/architecture.md](docs/architecture.md) | 当前设计、出网、安全模型和决策 |

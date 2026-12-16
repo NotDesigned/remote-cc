@@ -600,7 +600,7 @@ func (s *session) mountable(dir string) error {
 			return fmt.Errorf("%s cannot be mounted on the server: it would cover the server's %s", dir, k)
 		}
 	}
-	for _, k := range []string{"/proc", "/sys", "/dev", "/run"} {
+	for _, k := range []string{"/proc", "/sys", "/dev"} {
 		if within(dir, k, "/") {
 			return fmt.Errorf("%s cannot be mounted on the server", dir)
 		}

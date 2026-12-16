@@ -4,6 +4,34 @@
 
 0.6.0 及更早的条目是 2026-11-25 根据 git 标签和提交说明补写的；那时的命令名是旧名字，按原样写出。
 
+## 未发布
+
+### 新增
+
+- remote-cc 可以当作 `claude` 命令，给原本调用 `claude` 的程序用（Python 的 `claude-agent-sdk`、TypeScript 的 `@anthropic-ai/claude-agent-sdk`、编辑器插件、脚本）：`remote-cc claude install` 放一个 `claude`，在用 `remote-cc host use <服务器>-cc`（或 `rcb use`）记住了服务器的目录里，它在那个容器里运行 Claude Code，参数、stdin、stdout、stderr、退出码和信号原样传递；其他目录里运行电脑上原有的 `claude`。见 [docs/usage.md](docs/usage.md#claude)。
+- `remote-cc host use [--account NAME] [--profile NAME] <服务器>-cc`：把服务器（以及 Claude 账号和历史档案）记在当前目录上，之后在这个目录和子目录里直接运行 `remote-cc`；`host use --clear` 忘掉当前目录记住的服务器或浏览器配置。
+- 当作 `claude` 时的环境变量：`RCC_HOST`、`RCC_RCB`、`RCC_PROFILE`（和已有的 `RCC_ACCOUNT`、`RCC_PROMPT`）、`RCC_FORWARD_AUTH=1`（带上 `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL` 这类凭据和接口地址，`--rcb` 时不带）、`RCC_HISTORY_MIRROR=1`（结束后把对话记录复制到电脑上 Claude Code 的 `projects` 目录）、`RCC_REAL_CLAUDE`、`RCC_VERBOSE=1`。
+- 端口转发：Claude Code 要连电脑 localhost 上的端口时（带过去的 `ANTHROPIC_BASE_URL`、`--mcp-config` 里 http 类 MCP 服务器的地址、电脑上 `~/.claude/ide` 里编辑器的锁文件），会话把它转到容器里，编辑器集成因此也能用。`--rcb` 会话不转发。
+- `--` 后的参数里写的电脑上的文件和目录能用了：`--settings`、`--agents`、`--mcp-config`、`--system-prompt-file`、`--append-system-prompt-file` 的文件由 remote-cc 读出来交过去，`--add-dir`、`--plugin-dir` 的目录挂载到容器里相同的路径。以前项目目录以外的这些路径在容器里找不到。
+
+### 变更
+
+- 电脑上的 stdin 或 stdout 不是终端时（管道、重定向、别的程序调用），Claude Code 不再在伪终端里运行：stdout 和 stderr 分开、字节不变（以前合在一起，换行变成 CRLF），stdin 的结束传过去，Ctrl-C 和 `kill` 的信号转给它，stdout 的读者提前退出时 Claude Code 的 stdout 也关闭。在终端里使用不受影响。
+- stdio MCP 服务器配置里的 `env` 现在带到电脑上。当前的 Claude Code 经 `CLAUDE_CODE_SHELL_PREFIX` 启动这些服务器，它们本来就在电脑上运行，但以前这些变量带不过去。文档里「MCP 服务器（stdio）在容器里」改为在电脑上，追加给 Claude 的说明和 `remote-cc doctor` 也这样写。
+- 会话正常结束后不再多执行一次清理用的 ssh 调用，结束得更快。
+- 每个会话的 `ide` 目录（账号配置目录下）是这个会话自己的，看不到别的会话的编辑器锁文件。
+- 项目目录不能盖住容器的系统目录、home、remote-cc 的缓存目录或 claude 所在的目录（例如在 `/` 或容器的 home 里启动会话），以前会让会话坏掉，现在直接报错。
+- `remote-cc host list` 的标注也认 `host use`。
+
+### 移除
+
+无
+
+### 升级步骤
+
+- 电脑上 `remote-cc update`：服务器一侧的会话守护进程由电脑上传，之后开始的会话就用新版本，服务器不用更新。
+- 要给别的程序用：在项目目录执行 `remote-cc host use <服务器>-cc`（或已有的 `rcb use`），再执行 `remote-cc claude install`，把它打印的路径交给程序，见 [docs/usage.md](docs/usage.md#claude)。
+
 ## 0.8.6（2026-12-05）
 
 ### 新增

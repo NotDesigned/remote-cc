@@ -42,6 +42,7 @@ const (
 var userVars = []string{
 	"RCC_VERSION", "RCC_INSTALL_DIR", "RCC_NAME", "RCC_REPO", // install.sh, install.ps1
 	"RCC_ACCOUNT", "RCC_SHELL", "RCC_PROMPT", "RCC_RCB_TOKEN", "RCC_EGRESS_TOKEN", // the CLI
+	"RCC_HOST", "RCC_RCB", "RCC_PROFILE", "RCC_FORWARD_AUTH", "RCC_HISTORY_MIRROR", "RCC_REAL_CLAUDE", "RCC_VERBOSE", // claude install's claude
 	"RCC_EGRESS_MAX_NODES", "RCC_EGRESS_MAX_NODES_PER_USER", // the egress host's .env
 }
 

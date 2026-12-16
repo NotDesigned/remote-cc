@@ -152,6 +152,22 @@ r5=$(sed -n 5p /tmp/mock-results)
 case "$r5" in *'"is_error": false'*found.txt*) ;; *) fail "Grep tool: $r5" ;; esac
 grep -q "cmd=rg .*rcc-needl" ~/.cache/rcc/last.log || fail "Claude Code's Grep did not run here"
 
+step "claude install: rcc as claude for a program, no terminal; the API on this machine's loopback"
+rm -f /tmp/mock-results2
+python3 "$TESTDIR/mockapi.py" --listen 127.0.0.1:8766 --log /tmp/mock-results2 --command 'uname -n; pwd' \
+  > /tmp/mockapi2.log 2>&1 &
+mock=$!
+remote-cc claude install --dir "$HOME/rcc-bin" >/dev/null
+(cd "$repo" && remote-cc host use "$alias" >/dev/null)
+out=$(cd "$repo" && RCC_FORWARD_AUTH=1 ANTHROPIC_BASE_URL=http://127.0.0.1:8766 ANTHROPIC_API_KEY=sk-ant-test \
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 "$HOME/rcc-bin/claude" -p go --output-format json --dangerously-skip-permissions </dev/null)
+kill "$mock" 2>/dev/null || true
+case "$out" in '{'*'"result":"DONE"'*) ;; *) fail "claude through remote-cc, stdout: $out" ;; esac
+case "$(cat /tmp/mock-results2)" in *"$(uname -n)"*"$repo"*) ;; *) fail "claude through remote-cc: $(cat /tmp/mock-results2)" ;; esac
+"$HOME/rcc-bin/claude" --version | grep -q "(Claude Code)" || fail "claude --version through remote-cc"
+[ "$(cd / && RCC_REAL_CLAUDE=/bin/echo "$HOME/rcc-bin/claude" local-one)" = local-one ] || fail "outside a host use directory: not the local claude"
+(cd "$repo" && remote-cc host use --clear >/dev/null)
+
 step "server user add: invite, device join on another machine"
 inv=$(remote-cc server user add "$ADMIN" alice | grep '^rcc1\.')
 as alice remote-cc device join "$inv"

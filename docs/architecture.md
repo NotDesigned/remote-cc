@@ -29,7 +29,7 @@ Claude Code 的工具分两类，所以只替换 shell 不够：
 ```
 
 - **会话守护进程**：每个会话一个，脱离 ssh 会话运行（`setsid`），claude 和 sshfs 都挂在它下面，所以断线不会结束它们。它监听运行目录里的两个 socket：`session.sock` 供 remote-cc 连接（经 `rcc-shim __rcc-dial`，它只把 ssh 的 stdin/stdout 接到这个 socket 上），`s` 供 rcc-shim 发命令。
-- **一条通道上的三种流**：remote-cc 和守护进程之间是一条可续接字节流（`internal/resume`），上面用 yamux 分出多条流：终端（claude 的伪终端，带窗口尺寸和退出码）、文件（sshfs 的 SFTP），以及每条命令一条流。
+- **一条通道上的几种流**：remote-cc 和守护进程之间是一条可续接字节流（`internal/resume`），上面用 yamux 分出多条流：终端（claude 的伪终端，带窗口尺寸和退出码；电脑上的 stdin 或 stdout 不是终端时改为 claude 的 stdin、stdout、stderr 三条管道，见下文「一次会话」）、文件（sshfs 的 SFTP；`--add-dir` 的每个目录再一条），每条命令一条流，以及转发端口上的每个连接一条流（见下文「代替 claude」）。
 - **文件**：`sshfs -o slave` 用 stdin/stdout 跑 SFTP 协议，remote-cc 用自己进程内的 SFTP 服务回答，所以电脑上不需要 sshd，也不需要 sftp-server（「反向 sshfs」）。SFTP 服务只暴露项目目录（按路径校验，拒绝 `..` 越界），这是防误操作，不是安全边界。
 - **命令**：rcc-shim 连到守护进程的命令 socket，守护进程为它开一条流，电脑上的命令服务执行。连接要带这个会话的一次性 token。
 - **ssh 连接复用**：Linux 和 macOS 上，同一个目标的 ssh 调用经 ControlMaster 复用一条连接；这条连接在最后一次使用后保留 10 分钟（`internal/remote` 的 `MasterPersist`），下一次启动或命令不用重新握手。这条连接可能已经失效却还在（电脑睡眠或换了网络），ssh 要等约 50 秒才放弃它：所以经它的探测 4 秒内没有回答，就让它不再接受新的 ssh 调用（`ssh -O stop`，它上面已有的会话照常进行），重新连接。探测用的 ssh 会话在输出事实之后不退出，接着运行会话的启动脚本（经 stdin 送过去），会话不用再开一个 ssh 通道；Windows 自带的 OpenSSH 不支持复用，因此一次会话只建立一条连接。
@@ -38,9 +38,9 @@ Claude Code 的工具分两类，所以只替换 shell 不够：
 
 | 什么 | 在哪里 | 怎样做到 |
 | --- | --- | --- |
-| Claude Code 本身、MCP 服务器（stdio）、插件安装和插件市场的 git、WebFetch | 容器 | claude 和它启动的进程都在会话的挂载命名空间里 |
+| Claude Code 本身、MCP 服务器（http、sse）、插件安装和插件市场的 git、WebFetch | 容器 | claude 和它启动的进程都在会话的挂载命名空间里 |
 | 用户级配置（`settings.json`、`CLAUDE.md`、skills、agents、commands） | 容器里账号的配置目录 | `CLAUDE_CONFIG_DIR`；会话里容器的 `~/.claude` 也是它（见下文「Claude 账号和历史档案」） |
-| Bash 工具、hooks、statusLine 命令、`!` 命令 | 电脑 | Claude Code 都经 `CLAUDE_CODE_SHELL_PREFIX` 执行，即命令通道 |
+| Bash 工具、hooks、statusLine 命令、`!` 命令、MCP 服务器（stdio） | 电脑 | Claude Code 都经 `CLAUDE_CODE_SHELL_PREFIX` 执行，即命令通道（MCP 服务器的命令和参数合成一个命令串） |
 | Claude Code 自己的 git、Glob/Grep 的 `rg`（作用在项目内） | 电脑 | PATH 最前面的 `git`、`rg` 链接（见下文「命令通道」） |
 | 文件工具，项目目录内 / 外 | 电脑上的文件 / 容器里的文件 | 文件通道的同路径挂载 |
 
@@ -51,8 +51,9 @@ hooks 和 statusLine 的命令在电脑上执行，命令里的路径必须在�
 1. **探测**：一次 ssh 调用，收集容器的系统、架构、uid、HOME、所需程序和 claude 的路径，以及已安装 shim 的 sha256。缺什么就给出明确的报错；连到宿主机而不是容器时，报错会指出这一点。同时在电脑上并行进行：在电脑的 shell 里试跑一条命令（失败就停下），以及 `--rcb` 时向 RCB 取会话授权。
 2. **上传 shim**：只在容器里还没有这个版本时上传，有 gzip 就压缩，容器里校验 sha256。
 3. **启动会话**：一次 ssh 调用运行 `internal/scripts/client/session.sh`：清理以前留下的运行目录，在 umask 077 下创建 `~/.cache/rcc/run/<id>/`，写入启动脚本，启动守护进程，然后在同一个 ssh 通道上连到它。remote-cc 先发 token（守护进程写进运行目录，不出现在命令行里），再同时开文件流和终端流。
-4. **守护进程**：收到文件流就在私有挂载命名空间里启动 sshfs；挂载点就绪后，在伪终端里运行启动脚本（`launch.sh`），它设置 `CLAUDE_CODE_SHELL_PREFIX` 等变量，进入项目目录后 `exec claude`。`--` 之后的参数原样交给 claude。电脑的终端切到 raw 模式，按键和窗口尺寸经终端流传过去，`TERM` 和 locale 变量也一起带过去。
-5. **结束**：claude 退出后，守护进程把退出码发给 remote-cc，等它确认后结束 sshfs，删除运行目录和创建的挂载点父目录。remote-cc 收到 SIGTERM、SIGHUP 时让守护进程给 claude 发 SIGHUP，再走同一条路径。
+4. **守护进程**：收到文件流就在私有挂载命名空间里启动 sshfs；挂载点（和 `--add-dir` 的目录）就绪后，在伪终端里运行启动脚本（`launch.sh`），它设置 `CLAUDE_CODE_SHELL_PREFIX` 等变量，进入 Claude Code 的工作目录（默认是项目目录）后 `exec claude`。`--` 之后的参数交给 claude，其中写着电脑上的文件的，先由 remote-cc 读出来，守护进程写进运行目录，参数改为指向这份（`internal/client/args.go`）。电脑的终端切到 raw 模式，按键和窗口尺寸经终端流传过去，`TERM` 和 locale 变量也一起带过去。
+5. **没有终端时**：电脑上的 stdin 或 stdout 不是终端时，守护进程不开伪终端，claude 的 stdin、stdout、stderr 是三条管道，分别对应终端流上不同的帧：字节原样传递，stdout 和 stderr 分开，电脑上 stdin 的结束会关闭 claude 的 stdin；电脑上的 stdin 是终端时，claude 的 stdin 是 `/dev/null`（不然它会一直等 stdin 结束）。SIGINT、SIGTERM、SIGHUP 原样发给 claude 的进程组，断线期间收到时放弃重连。电脑上的 stdout 写不进去时（读者已退出），守护进程关闭 claude 的 stdout，claude 收到和本地一样的错误。claude 退出后，守护进程把管道里剩下的输出发完再发退出码（后台子进程占着管道却不写时，最多等 1 秒）。
+6. **结束**：claude 退出后，守护进程把退出码发给 remote-cc，等它确认后结束 sshfs，删除运行目录和创建的挂载点父目录；remote-cc 收到退出码就不再另外执行清理脚本。有终端时，remote-cc 收到 SIGTERM、SIGHUP 时让守护进程给 claude 发 SIGHUP，再走同一条路径。
 
 容器里的脚本统一以 base64 交给 `sh -c` 执行，不依赖登录 shell 是 bash、zsh 还是 fish。shim 按内容寻址存放在 `~/.cache/rcc/shims/<sha256>/`，不同版本的 remote-cc 不会互相覆盖，30 天没用过的版本会被清理（`internal/scripts/client/session.sh`）。
 
@@ -70,7 +71,7 @@ remote-cc 和守护进程之间的字节流可以换底下的 ssh 连接（`inte
 
 Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把整串命令作为一个参数交给这个前缀程序。前缀是 `rcc-shim`，它：
 
-1. 把命令串、cwd 和 Claude 为命令设置的变量（`CLAUDE*`、`TERM` 等）发给电脑。容器的 PATH、HOME 不带过去；登录凭据（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY` 等，`internal/shim/shim.go` 的 `secretEnv`）任何会话都不带过去。
+1. 把命令串、cwd 和 Claude 为命令设置的变量（`CLAUDE*`、`TERM` 等）发给电脑，还有 shim 的环境比它的父进程启动时多出或改动的变量：Claude Code 经前缀直接启动 stdio MCP 服务器时，父进程就是 Claude Code，这就是服务器配置里的 `env`；在 shell 下（Bash、hooks）几乎没有。容器的 PATH、HOME 不带过去；登录凭据（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY` 等，`internal/shim/shim.go` 的 `secretEnv`）任何会话都不带过去。
 2. 改写命令：去掉加载容器 shell 快照的那一句（电脑上用自己的环境）；Claude 用来追踪 cwd 的 `pwd -P >| <文件>` 改为在电脑上记录，执行完由 shim 写回容器里的原路径。因为是同路径挂载，电脑上的 cwd 在容器里同样有效。
 3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），shim 断开时电脑上结束整个进程组。
 
@@ -87,7 +88,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 **进程清理**：会话结束时，电脑上由 remote-cc 启动的所有进程都要结束，即使 remote-cc 被 `kill -9`。Windows 上 remote-cc 启动时把自己放进一个带 `KILL_ON_JOB_CLOSE` 的 Job，之后启动的进程都继承它；Unix 上 remote-cc 派生一个看门狗进程，经一条只有 remote-cc 持有写端的管道登记每个进程组，管道一关闭就先 TERM、1 秒后 KILL，再删除临时目录。命令进程与用户的终端隔离（Unix 上 `setsid`，Windows 上 `CREATE_NO_WINDOW`）。
 
-**告诉 Claude 工具在哪里执行**：Claude 系统提示词里的环境信息描述的是容器。remote-cc 用 `--append-system-prompt` 追加一段固定的说明（`internal/client/prompt.go`）：Bash、hooks、statusLine 和 `!` 命令在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，用户级配置在容器里的哪个目录（电脑上的 `~/.claude` 不读取），hooks 和 statusLine 的脚本路径必须是电脑上的路径，以及 Windows 上 Git Bash 的路径写法。同一台电脑、同一个项目、同一个账号的文本不变，不破坏提示缓存。Claude Code 只认最后一个 `--append-system-prompt`，所以用户自己传的会合并进同一个参数；用户传了 `--append-system-prompt-file` 或者第一个参数是 claude 的子命令时不追加。`--no-prompt`、`RCC_PROMPT=0` 关闭。
+**告诉 Claude 工具在哪里执行**：Claude 系统提示词里的环境信息描述的是容器。remote-cc 用 `--append-system-prompt` 追加一段固定的说明（`internal/client/prompt.go`）：Bash、hooks、statusLine、`!` 命令和 stdio MCP 服务器在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，用户级配置在容器里的哪个目录（电脑上的 `~/.claude` 不读取），hooks 和 statusLine 的脚本路径必须是电脑上的路径，以及 Windows 上 Git Bash 的路径写法。同一台电脑、同一个项目、同一个账号的文本不变，不破坏提示缓存。Claude Code 只认最后一个 `--append-system-prompt`，所以用户自己传的会合并进同一个参数；用户传了 `--append-system-prompt-file` 或者第一个参数是 claude 的子命令时不追加。`--no-prompt`、`RCC_PROMPT=0` 关闭。
 
 ## 文件通道
 
@@ -101,6 +102,17 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 - **历史档案**：同路径挂载让两台电脑上路径相同的项目在容器里重合。挂载脚本在私有命名空间里把 `~/.local/share/rcc/profiles/<历史档案>/projects` 和 `history.jsonl` bind mount 到账号配置目录的同名位置，只有这个会话里的 claude 看得到。命名账号下历史档案名加 `@<账号>` 后缀。
 - **容器的 `~/.claude`**：Claude（或它照着做的说明）常把全局规则、skills 写进 `~/.claude`，但有 `CLAUDE_CONFIG_DIR` 时 Claude Code 不读那里。所以挂载脚本（`internal/session/mount.sh`）在绑定历史档案之后，把账号配置目录 `mount --rbind` 到 `~/.claude`（带上里面的历史档案绑定）；`~/.claude` 不存在时先建一个空目录。容器的全局视图里 `~/.claude` 原样保留。共用项的链接本来指向 `~/.claude`，遮住后会指回自己，所以先在 `shared` 上挂一个 tmpfs，把真正的默认配置目录 bind mount 到 `shared/claude`。默认账号、配置目录在 `~/.claude` 里面或外面包着它、`~/.claude` 是符号链接或不是目录、claude 装在 `~/.claude` 里（`internal/client/homecfg.go`），或者账号目录顶层有指向 `~/.claude` 的链接时，不遮；任何一步失败只记日志，会话照常开始。
 - RCB 浏览器配置的 Claude 账号（`rcb-*`，见 [docs/usage.md](usage.md#rcb)）只能在该配置的节点里使用，容器里的脚本会拒绝在节点之外使用它。
+
+## 代替 claude
+
+remote-cc 以 `claude` 为程序名运行时（`remote-cc claude install` 放的符号链接，Windows 上是复制的程序），它代替 Claude Code，供原本调用 `claude` 的程序使用（`internal/cli/claude.go`）：
+
+- **在哪里运行**：`RCC_HOST`，否则当前目录或最近的上级目录用 `host use`、`rcb use` 记住的服务器（`host use` 不带浏览器配置，可带 Claude 账号和历史档案）。都没有时执行电脑上原有的 `claude`：PATH 里第一个不是 remote-cc 的（按符号链接的目标或程序里的标记判断）。电脑上的命令服务给每条命令设置 `RCC_NESTED`，会话里的命令再调用 `claude` 时同样执行原有的那个，不会递归开会话。
+- **参数和输入输出**：参数全部交给 claude，remote-cc 自己的选项只来自环境变量。电脑上的 stdin、stdout 通常不是终端，于是走管道（见上文「一次会话」），SDK 的 stream-json 协议、权限回调和进程内 MCP 都在这条字节流上。`--version` 不开会话，用一次 ssh 调用问容器里的 claude，结果在电脑上保留 10 分钟（`internal/client/mirror.go` 的 `versionKeep`）。
+- **挂载**：挂载当前目录所在的 git 仓库顶层（走到 home 目录为止），Claude Code 的工作目录是当前目录，所以上级目录里的 `CLAUDE.md` 和 `.claude/` 都在。`--add-dir`、`--plugin-dir` 的目录各开一条文件流，在同一个挂载命名空间里各起一个 sshfs；互相包含的只挂外层，包含项目目录的取代它。任何挂载都不能盖住容器的系统目录、home、remote-cc 的缓存目录和 claude 所在的目录。
+- **环境变量**：除了终端的变量，再带上配置 Claude Code 的变量（`CLAUDE_CODE_*`、`CLAUDE_AGENT_SDK_*`、`DISABLE_*` 和模型、超时等几个，`internal/session/wire.go` 的 `ClaudeVar`），但不带 remote-cc 自己设置的、另一种服务提供方的开关和电脑上的路径。`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL` 等凭据和接口地址只在 `RCC_FORWARD_AUTH=1` 时带，`--rcb` 时启动脚本还会再清掉。守护进程只接受这些名字。
+- **端口转发**：Claude Code 要连电脑 localhost 上的端口时（带过去的 `ANTHROPIC_BASE_URL`、`--mcp-config` 里 http 类服务器的地址、电脑上 `~/.claude/ide` 里编辑器的锁文件），守护进程在容器的回环地址上监听同一端口，每个连接开一条流，remote-cc 连到电脑上的这个端口（只连会话声明过的端口）。同一容器里别的会话占着这个端口时换一个，再把环境变量、写进运行目录的文件和锁文件名里的端口改掉。编辑器的锁文件去掉 pid（Claude Code 于是只检查端口能不能连上），写进会话自己的 `ide` 目录，挂载脚本把它挂在账号配置目录的 `ide` 上，别的会话看不到。
+- **对话记录**：`RCC_HISTORY_MIRROR=1` 时，结束后用一次 ssh 调用把历史档案里这个工作目录的对话记录打包传回，逐个文件写进电脑上 Claude Code 的 `projects/<目录名>`。
 
 ## 服务器布局
 
@@ -134,7 +146,7 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 
 - **会话授权**：出口主机手里没有节点列表。每次启动会话，remote-cc 用客户端令牌向 RCB 要一份会话授权，经用户容器交给 `rcc-egress`；`rcc-egress` 用主机令牌向 RCB 兑换，得到这个节点的完整配置。授权的内容、有效期和兑换规则由 RCB 定义，见 [RCB：会话授权](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#grants) 和 [RCB：接口](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#api)。
 - **命名空间**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间，各有自己的 Mihomo，不同服务器用户即使用同一个节点也不共用连接和 DNS 缓存。命名空间里唯一的默认路由是连到节点的 Mihomo TUN；只有 Mihomo 自己的连接（带路由标记）能用通往外网的 veth，防火墙拒绝其他一切，所以 Mihomo 停止时命名空间没有任何出口，不会退回直连。DNS 由 TUN 接管，经节点解析；IPv6 只允许 Mihomo 自己使用（`internal/egress/netns.go`）。数量上限见 [deploy/README.md](../deploy/README.md#egress-host)。
-- **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、它启动的 MCP 服务器、WebFetch 和遥测都只能经节点出网。Bash 命令和文件照常在电脑上，登录凭据不带过去（见上文[命令通道](#命令通道)）。
+- **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、WebFetch、http 类 MCP 服务器和遥测都只能经节点出网。Bash 命令、hooks、stdio MCP 服务器和文件照常在电脑上，用电脑的网络，登录凭据不带过去（见上文[命令通道](#命令通道)）。`--rcb` 会话不转发电脑上的端口（见下文「代替 claude」）：claude 所在的命名空间里只有通往节点的路。
 - **socket**：每个用户容器只挂载自己的 `<数据目录>/egress/users/<用户名>`。socket 先在只有 `rcc-egress` 能写的目录里建好，再移进去，用户放进去的符号链接不会被跟随。
 - **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
 - 会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、为新节点腾位置时被停止，或出口主机重启。
@@ -147,6 +159,7 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **容器边界因此变弱**：用户是容器里的 root，又有 `CAP_SYS_ADMIN`、没有 AppArmor，容器和宿主机之间只剩 Docker 默认的 seccomp 规则和命名空间。内核漏洞或配置不当（例如宿主机用 cgroup v1）时，用户有可能逃出容器、成为宿主机的 root。所以服务器用户之间的隔离只适合彼此大致可信的人（同一个团队），不能当作抵御恶意用户的安全边界。要更强的隔离，部署者可以给 Docker 开启 `userns-remap`（容器里的 root 映射成宿主机上的普通用户；数据目录的属主要随之改成映射后的用户，remote-cc 不自动处理），或者给不可信的人一台单独的宿主机。
 - **宿主机上的脚本不碰容器能写的文件**：管理命令以宿主机 root 执行，而用户的公钥目录、`/root` 和 `/etc/ssh/keys` 是挂进容器、容器里的 root 能写的宿主机目录（网关的目录同理）。这些目录里的文件只在对应容器里经 `docker exec` 读写，宿主机只创建挂载点本身，所以容器里放的符号链接、FIFO 或设备文件只能指向容器自己的文件（`internal/scripts/lib/docker.sh`）。
 - **邀请码**：一次性、有时限；网关一半和容器一半分开存放，未使用的邀请码不能打开任何转发。用户自己发的邀请码由 `rcc-self-invite` 写入，只接受调用者自己的账号和一把 ed25519 公钥，有效期和未用邀请码的数量都有上限（见 [docs/usage.md](usage.md#设备)）。
+- **转发的端口**：容器回环地址上转发的端口，容器里的任何进程都能连，例如经它使用电脑上带凭据的 API 代理。容器只属于这个服务器用户，和容器里的 root 能在电脑上执行命令是同一个前提。
 - **出口主机**：能拿到在这里运行过会话的 RCB 用户的节点配置和凭据；`rcb-*` 账号的 Claude 凭据保存在用户容器里。两种令牌各自能做什么、怎样撤销，见 [RCB：令牌种类和权限](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#tokens) 和 [RCB：撤销](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#revocation)。
 
 ## 已知限制
@@ -155,6 +168,8 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - 电脑上没有 `rg` 时，Glob、Grep 在容器里经 sshfs 遍历，大仓库里会很慢。电脑上的 rg 版本太旧、不认识 Claude Code 用的选项时，搜索报错而不是改在容器里执行。
 - 断线超过 10 分钟，会话结束。电脑上的 remote-cc 自己退出后（比如关掉了终端），不能再接回服务器上仍在运行的会话。
 - claude 在容器里用的是非登录 ssh 会话的环境，只写在 `.bashrc` 里的变量读不到。
+- 每次启动 Claude Code 都要等它经挂载读一百多次项目里的文件（「不存在」不缓存，每次一个往返）：往返 56 毫秒时约 12 秒，remote-cc 自己的启动约半秒。代替 claude 时每次调用都是一个新会话，所以每次都要等这么久。
+- `--rcb` 会话不转发电脑上的端口：本地 API 代理、localhost 上的 http 类 MCP 服务器和编辑器集成都用不了。
 
 ## 决策
 
@@ -172,6 +187,10 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **会话守护进程放在 rcc-shim 里**：rcc-shim 本来就按版本上传到容器，守护进程跟着它走，不需要改服务端镜像，不同版本的 remote-cc 可以同时连同一个容器。
 - **更新推迟到容器空闲，而不是拒绝或强制**：拒绝会让一个一直开着会话的用户挡住整台服务器的更新，强制会打断别人的工作。逐个容器推迟后，空闲的立即更新，忙的在会话结束后几秒内更新。
 - **会话授权而不是节点列表**：出口主机只拿到正在启动的会话要用的节点，被撤销的用户和节点在下一轮复查时停止。
+- **代替 claude 靠程序名，不靠子命令**：调用 `claude` 的程序多半只让人填一个可执行文件的路径，不能加参数；也不能占用 claude 自己的选项（如 `-p`）。
+- **转发同一个端口号，被占用才换**：地址原样有效，不必改写任何东西；只有同一容器里的并行会话撞上时，才改写已知的几处地址。
+- **不做电脑上的常驻进程**：它能省掉的只是 ssh 握手和探测，实测 remote-cc 自己的启动约半秒，其余是 Claude Code 经挂载读文件的时间。
+- **不改写 stdio MCP 服务器的配置**：Claude Code 本来就经 `CLAUDE_CODE_SHELL_PREFIX` 启动它们，在电脑上运行，缺的只是配置里的 `env`，由 shim 补上。
 
 ## 记录
 

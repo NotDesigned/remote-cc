@@ -13,7 +13,7 @@
 - **容器**（命令里写作 `HOST`）：`server setup` 或 `device join` 在你电脑上写好的 ssh 别名，经服务器的网关进入你自己的容器。别名默认是服务器主机名的第一段加 `-cc`，下文写作 `<服务器>-cc`。会话、`account …`、`device …` 都用它。
 - **宿主机**（命令里写作 `SERVER`）：服务器本身，以 root 或有 sudo 的账号连接，例如 `root@<服务器>`。只有 `server …` 管理命令用它，见 [deploy/README.md](../deploy/README.md)。
 
-`remote-cc host list` 列出这台电脑上的所有容器别名，以及各自的服务器地址和服务器用户；当前目录用 `rcb use` 记住了哪一个，也会标出来。
+`remote-cc host list` 列出这台电脑上的所有容器别名，以及各自的服务器地址和服务器用户；当前目录用 `host use` 或 `rcb use` 记住了哪一个，也会标出来。
 
 ## 会话
 
@@ -35,6 +35,8 @@ remote-cc -v <服务器>-cc                         # 显示过程；-vv、-vvv�
 - Windows 上命令在 Git for Windows 的 bash 里执行。remote-cc 启动前会先在电脑的 shell 里试跑一条命令，失败就停下并显示原因；可以用环境变量 `RCC_SHELL` 指定 bash 的路径。
 - 会话结束时，remote-cc 在电脑上启动的命令（包括后台命令）都会被结束，容器里的挂载也会卸载。关闭终端窗口时同样如此。remote-cc 被 `kill -9` 时，电脑上的命令立即结束，容器里的 Claude Code 在 10 分钟后结束。
 - 同一台服务器 10 分钟内再次启动（会话或 `account`、`device` 命令）会复用上一次的 ssh 连接，不用重新握手。Windows 上没有这一项。
+- 电脑上的 stdin 或 stdout 不是终端时（例如 `remote-cc <服务器>-cc -- -p "总结" < notes.txt | jq`），Claude Code 不在伪终端里运行：stdin、stdout、stderr 原样传过去，stdin 的结束也传过去，退出码相同，Ctrl-C 和 `kill` 发出的信号转给它。stdout 的读者提前退出时（如 `| head -1`），Claude Code 的 stdout 也随之关闭，和在本地一样。
+- `--` 后的参数里写的文件和目录是电脑上的：`--settings`、`--agents`、`--mcp-config`、`--system-prompt-file`、`--append-system-prompt-file` 的文件由 remote-cc 读出来交给容器里的 Claude Code；`--add-dir`、`--plugin-dir` 的目录像项目目录一样挂载到容器里相同的路径。电脑上没有的路径原样交过去。
 
 ### 在哪里执行
 
@@ -48,7 +50,8 @@ Claude Code 本身跑在容器里，但它的命令和项目文件在你的电�
 | Bash 工具、hooks、statusLine 命令、`!` 命令 | 电脑，在同一个项目路径里 |
 | Claude Code 自己调用的 git（作用在项目内） | 电脑；`--remote-git` 时在容器 |
 | Glob、Grep 搜索项目目录用的 `rg` | 电脑；电脑上没有 `rg` 时在容器 |
-| MCP 服务器（stdio）、插件的安装和插件市场的 git | 容器 |
+| MCP 服务器（stdio，Claude Code 经命令通道启动它们；配置里的 `env` 一起带过去） | 电脑 |
+| MCP 服务器（http、sse）、插件的安装和插件市场的 git、WebFetch | 容器（地址在电脑的 localhost 上时见下文「当作 claude 命令使用」） |
 | Read、Edit、Write 等文件工具，项目目录内 | 电脑上的文件（经挂载） |
 | 文件工具，项目目录外 | 容器里的文件 |
 
@@ -67,6 +70,25 @@ Claude Code 本身跑在容器里，但它的命令和项目文件在你的电�
 ### git
 
 Claude Code 自己调用的 git（判断仓库、读状态、`-w`/`--worktree` 建 worktree 等）也在你的电脑上执行，用的是电脑上的 git、配置、凭据和 hooks，速度和本地一样。worktree 建在电脑上的 `<项目>/.claude/worktrees/<名字>`。作用在项目目录以外的 git 调用（例如插件市场）在容器里执行。加 `--remote-git` 可以让 Claude Code 自己的 git 调用全部改回在容器里执行。
+
+<a id="claude"></a>
+
+## 当作 claude 命令使用
+
+原本调用 `claude` 的程序（Python 的 `claude-agent-sdk`、TypeScript 的 `@anthropic-ai/claude-agent-sdk`、编辑器插件、脚本、自动化工具）也可以改为经 remote-cc 在容器里运行 Claude Code。先在项目目录记住服务器，再装一个 `claude` 命令，让程序调用它：
+
+```sh
+cd ~/proj && remote-cc host use <服务器>-cc   # 这个目录和子目录用这台服务器（--account、--profile 同会话；也可以用 rcb use）
+remote-cc claude install                      # 在 remote-cc 的数据目录放一个 claude，打印它的路径和接法
+```
+
+- **接上程序**：把 `claude install` 打印的路径交给程序，例如 Python SDK 的 `ClaudeAgentOptions(cli_path=…)`、TypeScript SDK 的 `pathToClaudeCodeExecutable`、编辑器插件里 Claude 命令的设置；也可以把那个目录放到 PATH 最前面，所有调用 `claude` 的程序都用它。它不替换电脑上已经装好的 Claude Code。
+- **在哪里运行**：在用 `host use` 或 `rcb use` 记住了服务器的目录（含子目录）里，Claude Code 在那个容器里运行，和 `remote-cc <服务器>-cc` 的会话一样（Bash、hooks、stdio MCP 服务器在电脑上）；其他目录里运行电脑上原有的 `claude`，找不到时报错。环境变量 `RCC_HOST=<服务器>-cc` 不看目录直接用这台服务器，`RCC_HOST=local` 总是用电脑上的；`RCC_RCB`、`RCC_ACCOUNT`、`RCC_PROFILE` 对应 `--rcb`、`--account`、`--profile`；`RCC_REAL_CLAUDE` 指定电脑上原有的 `claude`。会话里 Claude 在电脑上执行的命令再调用 `claude` 时，用的是电脑上原有的那个，不会再开一个会话。
+- **传过去什么**：全部参数、stdin、stdout、stderr、退出码和信号都原样传过去（见上文「会话」），所以 `-p`、`--output-format stream-json`、`--input-format stream-json` 和 SDK 的权限回调、hooks、SDK 自己进程里的 MCP 工具都照常可用。程序为 Claude Code 设置的环境变量（如模型、思考预算、超时，`CLAUDE_CODE_*` 等）也带过去；容器的 Claude 账号就是身份，所以 `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL` 这类凭据和接口地址默认不带，设置 `RCC_FORWARD_AUTH=1` 才带（`--rcb` 时从不带）。挂载的是当前目录所在的 git 仓库顶层（不会是 home 目录），没有仓库时就是当前目录，Claude Code 在当前目录里启动。
+- **电脑上的 localhost**：Claude Code 要连的地址在电脑的 localhost 上时，会话把这个端口转到容器里：`RCC_FORWARD_AUTH=1` 带过去的 `ANTHROPIC_BASE_URL`（例如本地的 API 代理）、`--mcp-config` 里 http 类 MCP 服务器的地址、电脑上 `~/.claude/ide` 里编辑器的锁文件（工作区包含当前目录的，或者运行它的编辑器终端那一个），这样编辑器集成也能用。地址里要写明端口。同一容器里另一个会话已经转发了同一端口时，这个会话换一个端口，并改写上面这些地址。`--rcb` 会话不转发。
+- **只答版本**：`claude --version` 直接问容器，不开会话，结果保留几分钟；`claude update`、`claude install` 这类安装和更新 Claude Code 的命令被拒绝，容器里的 Claude Code 由部署者升级。
+- **对话历史**：对话记录在容器的历史档案里，`--continue`、`--resume` 照常可用。读电脑上 `~/.claude/projects` 的程序（会话列表、用量统计）看不到它们；设置 `RCC_HISTORY_MIRROR=1` 时，每次结束后把这个目录的对话记录复制到电脑上 Claude Code 的 `projects` 目录。
+- **启动时间**：每次调用都是一个新会话。remote-cc 自己约半秒，之后 Claude Code 启动时要经挂载读一百多次项目里的文件，每次一个往返，所以离服务器越远越慢（往返 56 毫秒时约 12 秒）。`-v` 显示过程，对应的环境变量是 `RCC_VERBOSE=1`。
 
 ## Claude 账号
 
@@ -128,7 +150,9 @@ Claude Code 本身装在服务器的镜像里，由部署者执行 `remote-cc se
 | ssh 配置、每台服务器专用的密钥 | `~/.ssh/remote-cc/`，`~/.ssh/config` 开头有一行 `Include remote-cc/config` |
 | 这台电脑的历史档案名 | `<用户配置目录>/rcc/profile` |
 | 和 RCB 的连接 | `<用户配置目录>/rcc/rcb.json`（权限 0600） |
-| 各目录用哪个配置和服务器（`rcb use`） | `<用户配置目录>/rcc/rcb-dirs.json` |
+| 各目录用哪个服务器（`host use`）或配置和服务器（`rcb use`） | `<用户配置目录>/rcc/rcb-dirs.json` |
+| `claude install` 放的 `claude` | Linux 上 `~/.local/share/rcc/bin/`，macOS 上 `<用户配置目录>/rcc/bin/`，Windows 上 `%LOCALAPPDATA%\rcc\bin\`（Windows 上是复制的程序，`remote-cc update` 时一起更新，清单在 `<用户配置目录>/rcc/claude-copies`） |
+| `claude --version` 的结果（保留几分钟） | `<用户缓存目录>/rcc/claude-version-<HOST>` |
 | 会话日志 | `<用户缓存目录>/rcc/last.log`（权限 0600），上一次会话的在同一目录的 `prev.log`；Windows 上同时有两个会话时，后开的那个写 `session-<进程号>.log` |
 
 `<用户配置目录>` 在 Linux 上是 `~/.config`，macOS 上是 `~/Library/Application Support`，Windows 上是 `%APPDATA%`；`<用户缓存目录>` 在 Linux 上是 `~/.cache`，macOS 上是 `~/Library/Caches`，Windows 上是 `%LOCALAPPDATA%`（Go 的 `os.UserConfigDir`、`os.UserCacheDir`）。会话日志记录了 Claude 在电脑上执行的命令（`token=`、`password=` 之类后面的值和常见的密钥会被略去）和用到的 shell。
@@ -189,4 +213,6 @@ remote-cc                                          # 之后在这个目录里直
 | `this machine is not linked to remote-claude-browser` | 先执行 `remote-cc rcb login`。 |
 | `could not check profile …'s exit` 或 `still sees exit …` | 见上文「连接 RCB 后启动时的检查」。 |
 | 刚在电脑上改的文件，Claude 读到的还是旧内容 | 容器里对目录列表有几秒的缓存（见 [docs/architecture.md](architecture.md#文件通道)），稍等再试。 |
+| `no remote-cc HOST is set for this directory …, and there is no other claude on this computer` | `claude install` 装的 `claude` 在没有记住服务器的目录里运行，而电脑上没有原有的 Claude Code。在项目目录执行 `remote-cc host use <服务器>-cc`，或者设置 `RCC_HOST`。 |
+| `no port on the server for port …` 或编辑器集成连不上 | 见上文「当作 claude 命令使用」里的 localhost 一条；`--rcb` 会话不转发端口。 |
 | 其他问题 | 加 `-v`（或 `-vv` 等）重新运行，并查看会话日志 `last.log`。 |

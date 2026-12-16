@@ -211,10 +211,11 @@ func TestForwardedPort(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(h.run, "ide", strconv.Itoa(port)+".lock")); string(b) != `{"transport":"ws"}` {
 		t.Errorf("lock file %q", b)
 	}
-	if err := <-res; err != nil {
-		t.Fatal(err)
+	// The taken port's replacement, as Claude Code saw it (checked while it
+	// runs: the session's directory goes when it ends).
+	for i := 0; i < 100 && !strings.Contains(stdout.String(), "\n"); i++ {
+		time.Sleep(20 * time.Millisecond)
 	}
-	// The taken port's replacement, as Claude Code saw it.
 	var q string
 	if f := strings.Fields(stdout.String()); len(f) == 2 && strings.HasPrefix(f[0], "http://127.0.0.1:") {
 		q = f[1]
@@ -229,6 +230,9 @@ func TestForwardedPort(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(h.run, "m.json")); string(b) != `{"url":"http://localhost:`+q+`/mcp","other":"localhost:`+tp+`0"}` {
 		t.Errorf("file %s", b)
+	}
+	if err := <-res; err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(h.run), "escape")); err == nil {
 		t.Error("a file was written outside RUN")
