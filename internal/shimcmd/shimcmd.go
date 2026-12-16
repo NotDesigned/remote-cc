@@ -19,7 +19,6 @@ import (
 //	__rcc-netexec …            --rcb: run inside the profile's node namespace
 //	__rcc-daemon RUN           start the session daemon (internal/session)
 //	__rcc-dial SOCKET          connect ssh's stdio to the session daemon
-//	__rcc-exec … -- PROGRAM …  an --mcp-config MCP server, run on the computer (shim.Exec)
 //	COMMAND                    run one command on the computer (CLAUDE_CODE_SHELL_PREFIX)
 func Main(args []string) int {
 	switch filepath.Base(args[0]) {
@@ -38,8 +37,6 @@ func Main(args []string) int {
 			return session.Daemon(rest[1:])
 		case "__rcc-dial":
 			return session.Dial(rest[1:])
-		case "__rcc-exec":
-			return shim.Exec(rest[1:])
 		}
 	}
 	if len(rest) != 1 {

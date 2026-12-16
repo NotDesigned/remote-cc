@@ -77,7 +77,7 @@ func (e *mountEnv) mount(homeCfg, checks string) (out, msgs string) {
 	os.Chmod(e.bin+"/sshfs", 0o755)
 	root := filepath.Join(e.dir, "proj")
 	cmd := exec.Command("unshare", "-rm", "--propagation", "private", "sh", "-c", mountScript, "sh",
-		root, "opts", e.prof, e.acct, homeCfg, e.def, e.shared)
+		root, "opts", e.prof, e.acct, homeCfg, e.def, e.shared, filepath.Join(e.dir, "run", "ide"))
 	cmd.Env = append(e.env(), "ACCT="+e.acct)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -204,4 +204,22 @@ func TestMountWithoutProfile(t *testing.T) {
 func isDir(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && fi.IsDir()
+}
+
+// The session's own ide directory (the editors' lock files rcc forwards)
+// is the account's ide directory, and ~/.claude/ide, in the session only.
+func TestMountIDEDir(t *testing.T) {
+	e := newMountEnv(t)
+	e.write(filepath.Join(e.dir, "run", "ide", "4242.lock"), "lock")
+	e.write(e.acct+"/ide/1.lock", "the container's own")
+	out, _ := e.mount(e.def, `
+cat "$ACCT/ide/4242.lock"; echo
+cat "$HOME/.claude/ide/4242.lock"; echo
+ls "$ACCT/ide"`)
+	if out != "lock\nlock\n4242.lock\n" {
+		t.Errorf("in the session: %q", out)
+	}
+	if _, err := os.Stat(e.acct + "/ide/4242.lock"); err == nil {
+		t.Error("the lock file shows outside the session")
+	}
 }

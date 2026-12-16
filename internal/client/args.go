@@ -1,12 +1,10 @@
 package client
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
 	"remote-cc/internal/pathmap"
@@ -19,8 +17,9 @@ import (
 //   - --settings, --agents, --mcp-config, --system-prompt-file name files
 //     (or hold JSON): rcc reads them here and writes their contents into
 //     the session's directory on the server (argFile), the argument then
-//     naming that copy. MCP servers that run as a command (stdio) are
-//     rewritten to run here (localMCP), as they would without rcc.
+//     naming that copy. (Claude Code starts an MCP server that runs as a
+//     command through CLAUDE_CODE_SHELL_PREFIX: it runs here, as it would
+//     without rcc.)
 //   - --append-system-prompt-file: its text becomes --append-system-prompt
 //     (merged with remote-cc's own by withSystemPrompt).
 //   - --add-dir and --plugin-dir name directories (a plugin may be a .zip:
@@ -41,8 +40,6 @@ type argsEnv struct {
 	Cwd  string // the directory relative paths are relative to (here)
 	Run  string // the session's directory on the server
 	GOOS string // this computer's system (path forms)
-	// MCP rewrites an MCP configuration (nil: left as it is).
-	MCP func(cfg []byte) ([]byte, error)
 }
 
 // rewritten is rewriteArgs' result.
@@ -50,6 +47,7 @@ type rewritten struct {
 	Args  []string
 	Files []argFile
 	Dirs  []string // directories here (native, absolute) to mount
+	MCP   [][]byte // the MCP configurations (--mcp-config), as read
 }
 
 // fileFlags take one file or JSON; variadicFlags take values up to the next
@@ -81,13 +79,11 @@ func rewriteArgs(args []string, e argsEnv) (rewritten, error) {
 			if err != nil || b == nil {
 				return v, err
 			}
-			if e.MCP != nil {
-				if b, err = e.MCP(b); err != nil {
-					return v, fmt.Errorf("--mcp-config %s: %w", v, err)
-				}
-			} else if !isFile {
+			r.MCP = append(r.MCP, b)
+			if !isFile && len(mcpLoopbackPorts(b)) == 0 {
 				return v, nil
 			}
+			// A file, or one whose loopback ports the daemon may change.
 			return file("mcp.json", b), nil
 		case flag == "--settings" || flag == "--agents":
 			b, isFile, err := e.readJSONOrFile(v)
@@ -219,53 +215,4 @@ func (e argsEnv) readJSONOrFile(v string) (b []byte, isFile bool, err error) {
 	}
 	b, err = e.read(v)
 	return b, b != nil, err
-}
-
-// localMCP rewrites the MCP servers of cfg (an --mcp-config) that run as a
-// command (stdio) to run on this computer: on the server, the command
-// becomes rcc-shim (shim), which hands it to rcc here with the server's
-// environment variables (those the configuration sets) and relays its
-// stdio. Other servers (http, sse, the SDK's own) are left as they are.
-func localMCP(cfg []byte, shim, sock, token string) ([]byte, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(cfg, &top); err != nil {
-		return nil, fmt.Errorf("not a JSON object: %w", err)
-	}
-	raw, ok := top["mcpServers"]
-	if !ok {
-		return cfg, nil
-	}
-	var servers map[string]map[string]any
-	if err := json.Unmarshal(raw, &servers); err != nil {
-		return nil, fmt.Errorf("mcpServers: %w", err)
-	}
-	for name, s := range servers {
-		t, _ := s["type"].(string)
-		cmd, _ := s["command"].(string)
-		if (t != "" && t != "stdio") || cmd == "" {
-			continue
-		}
-		env := map[string]any{}
-		if e, ok := s["env"].(map[string]any); ok {
-			env = e
-		}
-		keys := make([]string, 0, len(env))
-		for k := range env {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		argv := []any{"__rcc-exec", "--env", strings.Join(keys, ","), "--", cmd}
-		if a, ok := s["args"].([]any); ok {
-			argv = append(argv, a...)
-		}
-		env["RCC_SOCK"], env["RCC_TOKEN"] = sock, token
-		s["command"], s["args"], s["env"] = shim, argv, env
-		servers[name] = s
-	}
-	b, err := json.Marshal(servers)
-	if err != nil {
-		return nil, err
-	}
-	top["mcpServers"] = b
-	return json.Marshal(top)
 }

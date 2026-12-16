@@ -6,8 +6,10 @@
 #   $4 the account's config dir (CLAUDE_CONFIG_DIR)
 #   $5 ~/.claude to cover with $4 ("" = leave it; client.shadowHome)
 #   $6 the default config dir (DEFCFG)   $7 lib/account.sh's shared_dir
-# Binds the history profile over $4's projects/ and history.jsonl, shows $4
-# at $5, then becomes sshfs on stdio, mounting $1.
+#   $8 the session's own ide directory ("" = none)
+# Binds the history profile over $4's projects/ and history.jsonl, and $8
+# over $4/ide (the editors' lock files rcc forwards: this session's only),
+# shows $4 at $5, then becomes sshfs on stdio, mounting $1.
 set -e
 mkdir -p "$1"
 if [ -n "$3" ]; then
@@ -17,6 +19,11 @@ if [ -n "$3" ]; then
   [ -e "$4/history.jsonl" ] || : > "$4/history.jsonl"
   mount --bind "$3/projects" "$4/projects"
   mount --bind "$3/history.jsonl" "$4/history.jsonl"
+fi
+
+if [ -n "${8:-}" ]; then
+  (umask 077 && mkdir -p "$8" "$4/ide") &&
+    mount --bind "$8" "$4/ide" || echo "rcc: could not mount $8 at $4/ide" >&2
 fi
 
 # shadow_home: ~/.claude ($5) shows the account's config dir, so whatever

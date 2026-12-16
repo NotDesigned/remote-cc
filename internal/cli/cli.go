@@ -261,7 +261,6 @@ environment:
 				"  RCC_RCB=PROFILE, RCC_ACCOUNT=NAME, RCC_PROFILE=NAME   --rcb, --account, --profile\n" +
 				"  RCC_PROMPT=0           no remote-cc system prompt\n" +
 				"  RCC_FORWARD_AUTH=1     pass on ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL and the like (not with RCB)\n" +
-				"  RCC_LOCAL_MCP=0        --mcp-config's command servers run in the container, not here\n" +
 				"  RCC_HISTORY_MIRROR=1   copy the conversation's transcript to ~/.claude here afterwards\n" +
 				"  RCC_REAL_CLAUDE=PATH   the local claude\n" +
 				"  RCC_VERBOSE=1          like -v",

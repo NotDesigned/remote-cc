@@ -32,10 +32,14 @@ func Run(cmdStr string) int {
 
 	rw := Rewrite(cmdStr)
 	cwd, _ := os.Getwd()
+	env := forwardEnv(os.Environ(), rw.Cmd)
+	for k, v := range addedEnv(os.Environ(), parentEnviron()) {
+		env[k] = v
+	}
 	return exchange(c, start(proto.Start{
 		Cmd:        rw.Cmd,
 		Cwd:        cwd,
-		Env:        forwardEnv(os.Environ(), rw.Cmd),
+		Env:        env,
 		CaptureCwd: rw.CwdFile != "",
 	}), rw.CwdFile)
 }
@@ -166,6 +170,50 @@ func forwardEnv(environ []string, cmd string) map[string]string {
 		}
 	}
 	return out
+}
+
+// serverOnly are variables of the server's that commands on A never get,
+// even when they are new to the parent (see addedEnv).
+var serverOnly = map[string]bool{"PATH": true, "HOME": true, "PWD": true, "OLDPWD": true, "SHLVL": true, "_": true,
+	"USER": true, "LOGNAME": true, "SHELL": true, "TMPDIR": true, "HOSTNAME": true}
+
+// addedEnv is what environ (this process's) adds to or changes in parent's
+// (the parent's environment as it started). Claude Code starts an MCP server
+// (stdio) through CLAUDE_CODE_SHELL_PREFIX, itself as the parent: this is
+// then the server's env from its configuration, which it needs on A. Under
+// a shell (Bash, hooks) it is next to nothing. Credentials and the server's
+// general variables stay out, as in forwardEnv.
+func addedEnv(environ, parent []string) map[string]string {
+	if parent == nil {
+		return nil
+	}
+	before := map[string]string{}
+	for _, kv := range parent {
+		k, v, _ := strings.Cut(kv, "=")
+		before[k] = v
+	}
+	out := map[string]string{}
+	for _, kv := range environ {
+		k, v, _ := strings.Cut(kv, "=")
+		if old, ok := before[k]; ok && old == v {
+			continue
+		}
+		if k == "" || serverOnly[k] || secretEnv[k] || k == "CLAUDE_CODE_SHELL_PREFIX" ||
+			strings.HasPrefix(k, "RCC_") || strings.HasPrefix(k, "LD_") {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// parentEnviron is the parent process's environment as it started, or nil.
+func parentEnviron() []string {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", os.Getppid()))
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
 }
 
 func sigName(s os.Signal) string {

@@ -46,7 +46,11 @@ func asClaude(args []string) int {
 		return fail(err)
 	}
 	if u.Server == "" {
-		return localClaude(args, "no remote-cc HOST is set for this directory (remote-cc host use HOST, or RCC_HOST)")
+		why := "no remote-cc HOST is set for this directory (remote-cc host use HOST, or RCC_HOST)"
+		if os.Getenv("RCC_HOST") == "local" {
+			why = "RCC_HOST=local"
+		}
+		return localClaude(args, why)
 	}
 	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version" || args[0] == "-V") {
 		return claudeVersion(u.Server)
@@ -64,7 +68,7 @@ func asClaude(args []string) int {
 	c := client.Config{Target: remote.Target{Dest: u.Server, Verbose: os.Getenv("RCC_VERBOSE") == "1"},
 		Account: u.Account, Profile: u.History, Dir: projectRoot(cwd), Cwd: cwd, ClaudeArgs: args,
 		NoPrompt: os.Getenv("RCC_PROMPT") == "0", ClaudeEnv: true, ForwardAuth: os.Getenv("RCC_FORWARD_AUTH") == "1",
-		NoLocalMCP: os.Getenv("RCC_LOCAL_MCP") == "0", MirrorHistory: os.Getenv("RCC_HISTORY_MIRROR") == "1"}
+		MirrorHistory: os.Getenv("RCC_HISTORY_MIRROR") == "1"}
 	if err := withRCB(&c, u.Profile); err != nil {
 		return fail(err)
 	}

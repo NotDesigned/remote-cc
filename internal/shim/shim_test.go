@@ -1,6 +1,9 @@
 package shim
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestForwardEnv(t *testing.T) {
 	env := []string{
@@ -22,5 +25,22 @@ func TestForwardEnv(t *testing.T) {
 		if _, ok := got[k]; ok {
 			t.Errorf("%s forwarded", k)
 		}
+	}
+}
+
+// An MCP server's configured env (what the shim's environment adds to its
+// parent's, Claude Code's) goes along; the server's own variables and
+// credentials do not.
+func TestAddedEnv(t *testing.T) {
+	parent := []string{"PATH=/srv/bin", "HOME=/root", "KEEP=same", "CHANGED=old"}
+	own := []string{"PATH=/x", "HOME=/root", "KEEP=same", "CHANGED=new", "MCP_SECRET=s3", "ANTHROPIC_API_KEY=k",
+		"RCC_TOKEN=t", "LD_PRELOAD=/x.so", "_=/usr/bin/x", "CLAUDE_CODE_SHELL_PREFIX=/p"}
+	got := addedEnv(own, parent)
+	want := map[string]string{"CHANGED": "new", "MCP_SECRET": "s3"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if addedEnv(own, nil) != nil {
+		t.Error("no parent environment: nothing added")
 	}
 }

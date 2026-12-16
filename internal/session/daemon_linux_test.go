@@ -74,3 +74,12 @@ func TestPassEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestRemapPorts(t *testing.T) {
+	m := map[int]int{80: 9080, 3456: 3456, 7: 70}
+	in := "http://localhost:80/a localhost:8080 [::1]:7 127.0.0.1:3456 example.com:80 127.0.0.1:7x"
+	want := "http://localhost:9080/a localhost:8080 [::1]:70 127.0.0.1:3456 example.com:80 127.0.0.1:70x"
+	if got := remapPorts(in, m); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}

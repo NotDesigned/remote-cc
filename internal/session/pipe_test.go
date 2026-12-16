@@ -3,8 +3,15 @@
 package session
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/json"
 	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,4 +143,128 @@ func TestStatusLinePlain(t *testing.T) {
 	if got := b.String(); got != "rcc: connection lost\nrcc: attempt 2\nrcc: gave up\n" {
 		t.Errorf("got %q", got)
 	}
+}
+
+// A forwarded port: a connection to it on the server reaches the same port
+// here; an editor's lock file lands in the session's ide directory. A port
+// taken on the server gets another, changed in the environment, the files
+// and the lock file's name.
+func TestForwardedPort(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); io.Copy(c, c) }() // echo
+		}
+	}()
+	port := l.Addr().(*net.TCPAddr).Port
+	taken, _ := net.Listen("tcp", "127.0.0.2:0")
+	defer taken.Close()
+	tp := strconv.Itoa(taken.Addr().(*net.TCPAddr).Port)
+
+	h := &harness{t: t, run: t.TempDir()}
+	d, err := newDaemon(daemonConfig{Run: h.run, Grace: time.Minute,
+		Launch:       []string{"sh", "-c", `echo "$ANTHROPIC_BASE_URL $CLAUDE_CODE_SSE_PORT"; sleep 2`},
+		ForwardHosts: []string{"127.0.0.2"}, Log: log.New(testWriter{t}, "daemon: ", log.Lmicroseconds)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go d.serve()
+	t.Cleanup(func() { d.end("test over") })
+	var stdout syncBuffer
+	res := make(chan error, 1)
+	go func() {
+		_, err := Run(ClientConfig{Token: "tok", Connect: h.connect,
+			Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+			Commands: echo, Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: io.Discard, Pipe: true,
+			Env:   map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:" + tp + "/v1", SSEPortEnv: tp},
+			Ports: []int{port, taken.Addr().(*net.TCPAddr).Port},
+			IDE: map[int]json.RawMessage{port: json.RawMessage(`{"transport":"ws"}`),
+				taken.Addr().(*net.TCPAddr).Port: json.RawMessage(`{"ide":2}`)},
+			RunFiles: map[string][]byte{"m.json": []byte(`{"url":"http://localhost:` + tp + `/mcp","other":"localhost:` + tp + `0"}`),
+				"../escape": []byte("x")}})
+		res <- err
+	}()
+	var c net.Conn
+	for i := 0; i < 100; i++ {
+		if c, err = net.Dial("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(port))); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(c, "ping\n")
+	line, _ := bufio.NewReader(c).ReadString('\n')
+	c.Close()
+	if line != "ping\n" {
+		t.Errorf("through the forward: %q", line)
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.run, "ide", strconv.Itoa(port)+".lock")); string(b) != `{"transport":"ws"}` {
+		t.Errorf("lock file %q", b)
+	}
+	if err := <-res; err != nil {
+		t.Fatal(err)
+	}
+	// The taken port's replacement, as Claude Code saw it.
+	var q string
+	if f := strings.Fields(stdout.String()); len(f) == 2 && strings.HasPrefix(f[0], "http://127.0.0.1:") {
+		q = f[1]
+		if f[0] != "http://127.0.0.1:"+q+"/v1" || q == tp {
+			t.Errorf("environment %q", stdout.String())
+		}
+	} else {
+		t.Fatalf("environment %q", stdout.String())
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.run, "ide", q+".lock")); string(b) != `{"ide":2}` {
+		t.Errorf("lock file for the other port: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.run, "m.json")); string(b) != `{"url":"http://localhost:`+q+`/mcp","other":"localhost:`+tp+`0"}` {
+		t.Errorf("file %s", b)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(h.run), "escape")); err == nil {
+		t.Error("a file was written outside RUN")
+	}
+}
+
+// A stdout that can no longer be written (its reader went away) is closed
+// for Claude Code too: it gets the error (like Node, the script ignores
+// SIGPIPE), and the session ends as it does.
+func TestPipeModeStdoutGone(t *testing.T) {
+	h, _ := newHarness(t, `trap '' PIPE; i=0; while [ $i -lt 200 ]; do echo line || { echo write-failed >&2; exit 9; }; i=$((i+1)); sleep 0.02; done; exit 0`, time.Minute)
+	var stderr syncBuffer
+	res := make(chan [2]any, 1)
+	go func() {
+		code, err := Run(ClientConfig{Token: "tok", Connect: h.connect,
+			Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+			Commands: echo, Stdin: strings.NewReader(""), Stdout: &failAfter{n: 3}, Stderr: &stderr, Pipe: true})
+		res <- [2]any{code, err}
+	}()
+	select {
+	case r := <-res:
+		if r[1] != nil || r[0].(int) != 9 || !strings.Contains(stderr.String(), "write-failed") {
+			t.Errorf("code %v err %v stderr %q", r[0], r[1], stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Claude Code went on writing to a closed stdout")
+	}
+}
+
+// failAfter accepts n writes, then fails like a closed pipe.
+type failAfter struct{ n int }
+
+func (f *failAfter) Write(p []byte) (int, error) {
+	if f.n == 0 {
+		return 0, io.ErrClosedPipe
+	}
+	f.n--
+	return len(p), nil
 }

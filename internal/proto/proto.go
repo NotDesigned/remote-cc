@@ -57,11 +57,6 @@ type Start struct {
 	// Paths are the indexes in Argv[1:] of the arguments that are file
 	// paths (rg only; mapped to the local form on Windows).
 	Paths []int `json:"paths,omitempty"`
-	// Exec runs Argv as it is: any program, found on the local PATH by the
-	// local shell, with Env on top of the local environment, and its stdio
-	// untouched (an MCP server from --mcp-config, see shim.Exec). Without a
-	// local Cwd it runs in the home directory.
-	Exec bool `json:"exec,omitempty"`
 }
 
 // RgMissing is the agent's error when an rg Argv cannot run because the

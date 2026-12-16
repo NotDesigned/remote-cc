@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -44,6 +46,12 @@ type ClientConfig struct {
 	// (the daemon's EXTRA): each is served by ExtraFiles.
 	Extra      []string
 	ExtraFiles func(dir string, rw io.ReadWriteCloser) error
+	// Ports are forwarded from the server's loopback to this computer's
+	// (Open.Ports), with the editors' lock files IDE (Open.IDE). RunFiles
+	// go into the session's directory on the server (Open.Files).
+	Ports    []int
+	IDE      map[int]json.RawMessage
+	RunFiles map[string][]byte
 
 	// Hangup ends Claude Code (SIGHUP to it on the server).
 	Hangup <-chan struct{}
@@ -199,10 +207,10 @@ func Run(cfg ClientConfig) (int, error) {
 			size = s
 		}
 	}
-	if err := pc.WriteJSON(tOpen, Open{Size: size, Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin}); err != nil {
+	if err := pc.WriteJSON(tOpen, Open{Size: size, Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin, Ports: cfg.Ports, IDE: cfg.IDE, Files: cfg.RunFiles}); err != nil {
 		return 1, err
 	}
-	go cfg.Commands(mux)
+	go cfg.Commands(daemonStreams(mux, cfg.Ports, cfg.Logf))
 
 	if cfg.Terminal != nil && !cfg.Pipe {
 		if restore, err := cfg.Terminal.MakeRaw(); err == nil {
@@ -225,7 +233,7 @@ func Run(cfg ClientConfig) (int, error) {
 		go forwardStdin(cfg.Stdin, pc)
 	}
 	results := make(chan result, 1)
-	go func() { results <- readTerminal(pc, stdout, cfg.Stderr) }()
+	go func() { results <- readTerminal(pc, stdout, cfg.Stderr, cfg.Pipe) }()
 
 	// redrawAfterStatus ends the status line. If it was shown, it took a
 	// line of the screen: Claude Code draws its interface again.
@@ -382,6 +390,80 @@ type result struct {
 	err  error
 }
 
+// daemonStreams sorts the streams the daemon opens: connections to a
+// forwarded port go to that port here (only one of ports); the rest, the
+// commands, are what the returned listener accepts.
+func daemonStreams(mux *yamux.Session, ports []int, logf func(string, ...any)) net.Listener {
+	l := &streamListener{mux: mux, conns: make(chan net.Conn)}
+	go func() {
+		for {
+			st, err := mux.AcceptStream()
+			if err != nil {
+				close(l.conns)
+				return
+			}
+			go func() {
+				var k [1]byte
+				if _, err := io.ReadFull(st, k[:]); err != nil {
+					st.Close()
+					return
+				}
+				if k[0] != kindForward {
+					l.conns <- &peeked{Stream: st, first: k[0]}
+					return
+				}
+				line, err := readLine(st, 16)
+				port, perr := strconv.Atoi(line)
+				if err != nil || perr != nil || !slices.Contains(ports, port) {
+					st.Close()
+					return
+				}
+				c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", line), 10*time.Second)
+				if err != nil {
+					logf("forward to port %d here: %v", port, err)
+					st.Close()
+					return
+				}
+				splice(st, c)
+			}()
+		}
+	}()
+	return l
+}
+
+// streamListener hands out the command streams daemonStreams sorted out.
+type streamListener struct {
+	mux   *yamux.Session
+	conns chan net.Conn
+}
+
+func (l *streamListener) Accept() (net.Conn, error) {
+	c, ok := <-l.conns
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	return c, nil
+}
+
+func (l *streamListener) Close() error   { return l.mux.Close() }
+func (l *streamListener) Addr() net.Addr { return l.mux.Addr() }
+
+// peeked is a stream whose first byte was read to sort it.
+type peeked struct {
+	*yamux.Stream
+	first byte
+	done  bool
+}
+
+func (p *peeked) Read(b []byte) (int, error) {
+	if !p.done && len(b) > 0 {
+		p.done = true
+		b[0] = p.first
+		return 1, nil
+	}
+	return p.Stream.Read(b)
+}
+
 // forwardStdin (pipe mode) sends stdin to Claude Code as it is, and its
 // end.
 func forwardStdin(stdin io.Reader, pc *proto.Conn) {
@@ -400,8 +482,10 @@ func forwardStdin(stdin io.Reader, pc *proto.Conn) {
 
 // readTerminal copies Claude Code's terminal (or, with pipes, its stdout)
 // to out and its stderr to errOut until the session ends, and tells how it
-// ended.
-func readTerminal(pc *proto.Conn, out, errOut io.Writer) result {
+// ended. With pipes, a stdout that can no longer be written is closed for
+// Claude Code too (tStdoutGone).
+func readTerminal(pc *proto.Conn, out, errOut io.Writer, pipe bool) result {
+	gone := false
 	for {
 		f, err := pc.Read()
 		if err != nil {
@@ -409,7 +493,13 @@ func readTerminal(pc *proto.Conn, out, errOut io.Writer) result {
 		}
 		switch f.Type {
 		case tData:
-			out.Write(f.Payload)
+			if gone {
+				break
+			}
+			if _, err := out.Write(f.Payload); err != nil && pipe {
+				gone = true
+				pc.Write(tStdoutGone, nil)
+			}
 		case tStderr:
 			errOut.Write(f.Payload)
 		case tExit:

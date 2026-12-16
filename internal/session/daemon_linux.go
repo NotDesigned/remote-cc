@@ -63,7 +63,10 @@ type daemonConfig struct {
 	// Launch is the command started in the pseudo-terminal once the mount
 	// is up; default: sh RUN/launch.sh.
 	Launch []string
-	Log    *log.Logger
+	// ForwardHosts are where forwarded ports listen (default the loopback,
+	// 127.0.0.1 and ::1).
+	ForwardHosts []string
+	Log          *log.Logger
 }
 
 // Daemon is `rcc-shim __rcc-daemon RUN`. It returns once the daemon listens
@@ -159,6 +162,7 @@ type daemon struct {
 
 	claude     *exec.Cmd
 	claudeDone chan struct{}
+	forwards   []net.Listener // Open.Ports
 
 	ending   sync.Once
 	finished chan struct{}
@@ -173,6 +177,9 @@ func newDaemon(cfg daemonConfig) (*daemon, error) {
 	}
 	if len(cfg.Launch) == 0 {
 		cfg.Launch = []string{"sh", filepath.Join(cfg.Run, "launch.sh")}
+	}
+	if len(cfg.ForwardHosts) == 0 {
+		cfg.ForwardHosts = []string{"127.0.0.1", "::1"}
 	}
 	d := &daemon{cfg: cfg, logf: cfg.Log.Printf, muxReady: make(chan struct{}), mounted: make(chan struct{}),
 		mountErr: make(chan string, 1+len(cfg.Extra)), fsStopped: make(chan struct{}), claudeDone: make(chan struct{}),
@@ -378,7 +385,7 @@ func (d *daemon) files(st *yamux.Stream) {
 	}
 	opts := fmt.Sprintf("%s,uid=%d,gid=%d", sshfsOptions, os.Getuid(), os.Getgid())
 	cmd := exec.Command("unshare", "-m", "--propagation", "private", "sh", "-c", mountScript, "sh",
-		d.cfg.Root, opts, d.cfg.Prof, d.cfg.Cfg, d.cfg.HomeCfg, d.cfg.DefCfg, d.cfg.Shared)
+		d.cfg.Root, opts, d.cfg.Prof, d.cfg.Cfg, d.cfg.HomeCfg, d.cfg.DefCfg, d.cfg.Shared, filepath.Join(d.cfg.Run, "ide"))
 	var errBuf limitedBuffer
 	cmd.Stderr = io.MultiWriter(&errBuf, d.cfg.Log.Writer())
 	inR, inW, err1 := os.Pipe()
@@ -559,8 +566,24 @@ func (d *daemon) terminal(st *yamux.Stream) {
 		fail(msg, "mount failed")
 		return
 	}
+	ports, warnings := d.forward(open.Ports)
+	for _, w := range warnings {
+		t := tStderr
+		if !open.Pipe {
+			t, w = tData, strings.ReplaceAll(w, "\n", "\r\n")
+		}
+		pc.Write(t, []byte(w))
+	}
+	d.writeFiles(open, ports)
+	env := map[string]string{}
+	for k, v := range open.Env {
+		env[k] = remapPorts(v, ports)
+	}
+	if v, err := strconv.Atoi(env[SSEPortEnv]); err == nil && ports[v] != 0 {
+		env[SSEPortEnv] = strconv.Itoa(ports[v])
+	}
 	cmd := exec.Command(d.cfg.Launch[0], d.cfg.Launch[1:]...)
-	cmd.Env = terminalEnv(os.Environ(), open.Env, open.Pipe)
+	cmd.Env = terminalEnv(os.Environ(), env, open.Pipe)
 	var (
 		out   func() // waits for what Claude Code printed last
 		input func(proto.Frame)
@@ -618,6 +641,87 @@ func (d *daemon) terminal(st *yamux.Stream) {
 	case <-d.finished:
 	}
 	d.end("Claude Code exited")
+}
+
+// forward listens on the server's loopback for each of ports and relays
+// the connections to rcc (kindForward). It returns the port it listens on
+// for each: the same one, or another when that is taken (another session
+// forwards it too); and warnings for Claude Code's stderr.
+func (d *daemon) forward(ports []int) (on map[int]int, warnings []string) {
+	on = map[int]int{}
+	for _, p := range ports {
+		q := p
+		for i, host := range d.cfg.ForwardHosts {
+			l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(q)))
+			if err != nil && i == 0 {
+				d.logf("forward %s port %d: %v; another port", host, p, err)
+				l, err = net.Listen("tcp", net.JoinHostPort(host, "0"))
+			}
+			if err != nil {
+				d.logf("forward %s port %d: %v", host, q, err)
+				if i == 0 {
+					warnings = append(warnings, fmt.Sprintf("rcc: no port on the server for port %d here: %v\n", p, err))
+					break
+				}
+				continue
+			}
+			if i == 0 {
+				q = l.Addr().(*net.TCPAddr).Port
+				on[p] = q
+			}
+			d.mu.Lock()
+			d.forwards = append(d.forwards, l)
+			d.mu.Unlock()
+			go d.relay(l, p)
+		}
+	}
+	return on, warnings
+}
+
+// writeFiles writes open's Files into RUN and the editors' lock files into
+// RUN/ide, the session's own (mount.sh shows it at the account's ide
+// directory), with the ports changed as forward chose (ports).
+func (d *daemon) writeFiles(open Open, ports map[int]int) {
+	for name, b := range open.Files {
+		if name == "" || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		os.WriteFile(filepath.Join(d.cfg.Run, name), []byte(remapPorts(string(b), ports)), 0o600)
+	}
+	dir := filepath.Join(d.cfg.Run, "ide")
+	for p, b := range open.IDE {
+		if q := ports[p]; q != 0 {
+			os.MkdirAll(dir, 0o700)
+			os.WriteFile(filepath.Join(dir, strconv.Itoa(q)+".lock"), b, 0o600)
+		}
+	}
+}
+
+// relay hands each connection to l to rcc, for port.
+func (d *daemon) relay(l net.Listener, port int) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			select {
+			case <-d.muxReady:
+			case <-d.finished:
+				c.Close()
+				return
+			}
+			st, err := d.mux.OpenStream()
+			if err == nil {
+				_, err = fmt.Fprintf(st, "%c%d\n", kindForward, port)
+			}
+			if err != nil {
+				c.Close()
+				return
+			}
+			splice(c, st)
+		}()
+	}
 }
 
 // startPTY starts cmd in a new pseudo-terminal of size, its output going to
@@ -743,13 +847,13 @@ func (d *daemon) startPipes(cmd *exec.Cmd, pc *proto.Conn, noStdin bool) (out fu
 		}
 	}
 	input = func(f proto.Frame) {
-		if stdin == nil {
-			return
-		}
-		switch f.Type {
-		case tData:
+		switch {
+		case f.Type == tStdoutGone:
+			readers[0].Close()
+		case stdin == nil:
+		case f.Type == tData:
 			stdin.Write(f.Payload)
-		case tStdinEOF:
+		case f.Type == tStdinEOF:
 			stdin.Close()
 		}
 	}
@@ -806,6 +910,9 @@ func (d *daemon) end(reason string) {
 		d.cmdL.Close()
 		d.mu.Lock()
 		claude, fsPid, link, mux, extraPids := d.claude, d.fsPid, d.link, d.mux, d.extraPids
+		for _, l := range d.forwards {
+			l.Close()
+		}
 		d.mu.Unlock()
 		if claude != nil {
 			select {

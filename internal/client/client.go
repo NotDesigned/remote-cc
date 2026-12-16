@@ -18,8 +18,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -75,9 +75,6 @@ type Config struct {
 	// (session.ClaudeVar), and ForwardAuth the credentials (session.AuthEnv;
 	// never with RCB): rcc stands in for claude for another program.
 	ClaudeEnv, ForwardAuth bool
-	// NoLocalMCP keeps the stdio MCP servers of --mcp-config on the server
-	// (by default they run here; see rewriteArgs).
-	NoLocalMCP bool
 	// MirrorHistory copies the transcripts of Cwd's conversations into the
 	// local Claude Code's projects directory once Claude Code exits
 	// (mirrorHistory), for programs that read them there.
@@ -105,12 +102,14 @@ type session struct {
 	id    string
 	grant string // the session's grant from remote-claude-browser (--rcb)
 
-	local, remote string   // project dir on A (native) and on the server
-	cwd           string   // Claude Code's working directory on the server
-	localCwd      string   // and here
-	extra         []string // more directories mounted (server form; --add-dir)
-	pipe          bool     // no terminal: Claude Code's stdio are pipes
-	ended         bool     // the daemon told Claude Code's exit: it ends the server side itself
+	local, remote string            // project dir on A (native) and on the server
+	cwd           string            // Claude Code's working directory on the server
+	localCwd      string            // and here
+	extra         []string          // more directories mounted (server form; --add-dir)
+	mcpPorts      []int             // loopback ports of --mcp-config's network servers
+	files         map[string][]byte // written into RUN (rewriteArgs)
+	pipe          bool              // no terminal: Claude Code's stdio are pipes
+	ended         bool              // the daemon told Claude Code's exit: it ends the server side itself
 	facts         map[string]string
 	acct          string // account config dir, "" = default
 	autoAccount   bool   // acct is this machine's own account
@@ -372,13 +371,16 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 		return 1, err
 	}
 	// Files and directories the arguments name here (rewriteArgs).
-	ae := argsEnv{Cwd: s.localCwd, Run: s.run}
-	if !s.cfg.NoLocalMCP {
-		ae.MCP = func(b []byte) ([]byte, error) { return localMCP(b, s.shimPath(shimSHA), "unix:"+s.run+"/s", token) }
-	}
-	rw, err := rewriteArgs(s.cfg.ClaudeArgs, ae)
+	rw, err := rewriteArgs(s.cfg.ClaudeArgs, argsEnv{Cwd: s.localCwd, Run: s.run})
 	if err != nil {
 		return 1, err
+	}
+	for _, b := range rw.MCP {
+		s.mcpPorts = append(s.mcpPorts, mcpLoopbackPorts(b)...)
+	}
+	s.files = map[string][]byte{}
+	for _, f := range rw.Files {
+		s.files[f.Name] = f.Content
 	}
 	if err := s.mounts(rw.Dirs); err != nil {
 		return 1, err
@@ -408,7 +410,7 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 	}
 	sandbox := s.facts["uid"] == "0" && !s.cfg.NoIsSandbox
 	launch := common + remote.Vars("CLAUDE", s.facts["claude"], "SANDBOX", remote.Bool(sandbox), "LOCAL_GIT", remote.Bool(!s.cfg.RemoteGit), "CWD", s.cwd) +
-		rcbVars(s.cfg.RCB, true) + remote.Vars("RCB_GRANT", s.grant) + remote.SetArgs(claudeArgs) + writeFiles(rw.Files) + scripts.Client("client/launch.sh")
+		rcbVars(s.cfg.RCB, true) + remote.Vars("RCB_GRANT", s.grant) + remote.SetArgs(claudeArgs) + scripts.Client("client/launch.sh")
 
 	var startErr bytes.Buffer
 	connect := func(first bool) (io.ReadWriteCloser, error) {
@@ -435,6 +437,15 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 	// Raw mode carries Ctrl-C to Claude Code; with pipes, SIGINT, SIGTERM
 	// and SIGHUP go to it as they are, and rcc ends when it does.
 	if s.pipe {
+		// A closed stdout must not kill rcc (see session's tStdoutGone):
+		// caught, not ignored, so that commands here keep the default.
+		pipeSigs := make(chan os.Signal, 1)
+		signal.Notify(pipeSigs, syscall.SIGPIPE)
+		defer signal.Stop(pipeSigs)
+		go func() {
+			for range pipeSigs {
+			}
+		}()
 		sigs := make(chan os.Signal, 4)
 		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer signal.Stop(sigs)
@@ -519,6 +530,13 @@ func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 	if !s.pipe {
 		term = live.StdTerminal()
 	}
+	env := live.PassEnv(os.Environ(), s.cfg.ClaudeEnv, s.cfg.ForwardAuth && s.cfg.RCB == nil)
+	var ports []int
+	var ide map[int]json.RawMessage
+	if s.cfg.RCB == nil {
+		ide = ideLocks(s.localCwd)
+		ports = forwards(env, s.mcpPorts, ide)
+	}
 	code, err := live.Run(live.ClientConfig{
 		Token:      token,
 		Connect:    connect,
@@ -533,7 +551,10 @@ func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 		Pipe:       s.pipe,
 		NoStdin:    s.pipe && stdinTerminal(),
 		Signals:    s.signals,
-		Env:        live.PassEnv(os.Environ(), s.cfg.ClaudeEnv, s.cfg.ForwardAuth && s.cfg.RCB == nil),
+		Env:        env,
+		Ports:      ports,
+		IDE:        ide,
+		RunFiles:   s.files,
 		Hangup:     s.hangup,
 		Logf:       logger.Printf,
 		Reconnecting: func(reason error) {
@@ -559,16 +580,6 @@ func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 // stdinTerminal: this process's stdin is a terminal (with pipes, Claude
 // Code then gets /dev/null: it would wait for the end of its stdin).
 func stdinTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
-
-// writeFiles is the launch script's part that writes the files the
-// arguments name into RUN (rewriteArgs).
-func writeFiles(files []argFile) string {
-	var b strings.Builder
-	for _, f := range files {
-		fmt.Fprintf(&b, "printf %%s %s | base64 -d > \"$RUN\"/%s\n", remote.Quote(base64.StdEncoding.EncodeToString(f.Content)), remote.Quote(f.Name))
-	}
-	return b.String()
-}
 
 // within reports whether p is dir or inside it (sep: the path separator).
 func within(p, dir, sep string) bool {

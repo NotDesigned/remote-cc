@@ -32,7 +32,7 @@ func systemPrompt(p promptInfo) string {
 	var b strings.Builder
 	b.WriteString("# remote-cc\n\n")
 	b.WriteString("This is a remote-cc session: Claude Code runs on a Linux server, working on the user's own computer.\n\n")
-	fmt.Fprintf(&b, "- Bash commands, hooks, the statusLine command and `!` commands run on the user's computer: %s (%s), hostname %q, shell %s. "+
+	fmt.Fprintf(&b, "- Bash commands, hooks, the statusLine command, `!` commands and MCP servers that run as a command (stdio) run on the user's computer: %s (%s), hostname %q, shell %s. "+
 		"Use that system's commands and path conventions; the platform and OS in your environment information describe the server. "+
 		"Network access from Bash (curl, git, package managers) uses the user's computer and network.\n",
 		p.OS, p.Arch, p.Host, shellName(p.GOOS, p.Shell))

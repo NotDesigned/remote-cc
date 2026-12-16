@@ -1,11 +1,9 @@
 package client
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -46,47 +44,8 @@ func TestRewriteArgs(t *testing.T) {
 		t.Errorf("dirs %q", r.Dirs)
 	}
 
-	// With MCP rewriting, inline configurations become files too.
-	e.MCP = func(b []byte) ([]byte, error) { return append([]byte("X"), b...), nil }
-	r, err = rewriteArgs([]string{"--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config"}, e)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(r.Args, []string{"--mcp-config", "/run/x/arg-1-mcp.json", "--strict-mcp-config"}) || string(r.Files[0].Content) != `X{"mcpServers":{}}` {
-		t.Errorf("args %q files %+v", r.Args, r.Files)
-	}
-}
-
-func TestLocalMCP(t *testing.T) {
-	in := `{"mcpServers":{
-		"local":{"command":"npx","args":["-y","srv"],"env":{"TOKEN":"t","A":"b"}},
-		"bare":{"type":"stdio","command":"/opt/x"},
-		"web":{"type":"http","url":"http://x"},
-		"sdk":{"type":"sdk","name":"s"}},"other":1}`
-	b, err := localMCP([]byte(in), "/c/shim", "unix:/run/s", "tok")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
-		MCPServers map[string]map[string]any `json:"mcpServers"`
-		Other      int                       `json:"other"`
-	}
-	if err := json.Unmarshal(b, &got); err != nil {
-		t.Fatal(err)
-	}
-	l := got.MCPServers["local"]
-	if l["command"] != "/c/shim" || !reflect.DeepEqual(l["args"], []any{"__rcc-exec", "--env", "A,TOKEN", "--", "npx", "-y", "srv"}) ||
-		!reflect.DeepEqual(l["env"], map[string]any{"TOKEN": "t", "A": "b", "RCC_SOCK": "unix:/run/s", "RCC_TOKEN": "tok"}) {
-		t.Errorf("local: %v", l)
-	}
-	if a := got.MCPServers["bare"]["args"]; !reflect.DeepEqual(a, []any{"__rcc-exec", "--env", "", "--", "/opt/x"}) {
-		t.Errorf("bare: %v", a)
-	}
-	if got.MCPServers["web"]["url"] != "http://x" || got.MCPServers["sdk"]["command"] != nil || got.Other != 1 {
-		t.Errorf("others changed: %s", b)
-	}
-	if _, err := localMCP([]byte(`[1]`), "s", "k", "t"); err == nil || !strings.Contains(err.Error(), "JSON object") {
-		t.Errorf("err %v", err)
+	if len(r.MCP) != 2 || string(r.MCP[1]) != `{"mcpServers":{"a":{}}}` {
+		t.Errorf("mcp %q", r.MCP)
 	}
 }
 

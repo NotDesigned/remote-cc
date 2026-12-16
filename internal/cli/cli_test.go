@@ -132,7 +132,7 @@ func TestCommandTable(t *testing.T) {
 // (session, account, rcb, server and update commands). Kept here, not taken
 // from internal/docs: that package imports this one.
 var cliEnv = []string{"RCC_ACCOUNT", "RCC_PROMPT", "RCC_SHELL", "RCC_RCB_TOKEN", "RCC_EGRESS_TOKEN", "RCC_REPO",
-	"RCC_HOST", "RCC_RCB", "RCC_PROFILE", "RCC_FORWARD_AUTH", "RCC_LOCAL_MCP", "RCC_HISTORY_MIRROR", "RCC_REAL_CLAUDE", "RCC_VERBOSE"}
+	"RCC_HOST", "RCC_RCB", "RCC_PROFILE", "RCC_FORWARD_AUTH", "RCC_HISTORY_MIRROR", "RCC_REAL_CLAUDE", "RCC_VERBOSE"}
 
 // TestHelpNamesEnv: the help names each variable the CLI reads, and no other.
 func TestHelpNamesEnv(t *testing.T) {

@@ -39,7 +39,7 @@ func Doctor(cfg Config, w io.Writer) (int, error) {
 	default:
 		fmt.Fprintf(w, "  %s/.claude on the server is a different directory and is not read\n", s.facts["home"])
 	}
-	fmt.Fprintf(w, "Bash, hooks, statusLine and ! commands run on this computer; ~/.claude here is not read in sessions\n")
+	fmt.Fprintf(w, "Bash, hooks, statusLine, ! commands and stdio MCP servers run on this computer; ~/.claude here is not read in sessions\n")
 
 	out, err := s.conn.Script(false, nil, remote.Vars("CFG", s.ccfg)+scripts.Get("client/settings.sh")).Output()
 	if err != nil {

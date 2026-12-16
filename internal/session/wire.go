@@ -16,6 +16,8 @@
 //	   (opened here)
 //	F  files: sshfs on the server ↔ the SFTP server here (opened here)
 //	E  another directory to mount (--add-dir): sshfs ↔ SFTP (opened here)
+//	P  a connection to a forwarded port: a program on the server ↔ the same
+//	   port on this computer's loopback (opened by the daemon)
 //	…  one stream per command rcc-shim runs (opened by the daemon)
 //
 // When the connection drops, rcc connects again and both sides resume where
@@ -25,10 +27,13 @@ package session
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +48,11 @@ const (
 	kindTerminal = 'T'
 	kindFiles    = 'F'
 	kindExtra    = 'E' // followed by the directory's path and a newline
+	// kindForward starts a stream the daemon opens for a connection to a
+	// forwarded port: then the port and a newline. Command streams (the
+	// other kind it opens) start with a proto frame, whose first byte is
+	// proto.TStart.
+	kindForward = 'P'
 )
 
 // Frames on the terminal stream (proto framing).
@@ -59,6 +69,10 @@ const (
 	tStderr   proto.FrameType = 8  // raw bytes, daemon → here
 	tStdinEOF proto.FrameType = 9  // here → daemon: stdin ended
 	tSignal   proto.FrameType = 10 // JSON proto.Signal, here → daemon: to Claude Code's process group
+	// tStdoutGone: rcc's stdout was closed (its reader went away, as with
+	// `claude -p … | head -1`); Claude Code's is closed too, and it gets
+	// the same error writing to it as it would here.
+	tStdoutGone proto.FrameType = 11
 )
 
 // Open starts Claude Code: its terminal's size, or pipes, and the
@@ -72,6 +86,34 @@ type Open struct {
 	// NoStdin (with Pipe): Claude Code's stdin is /dev/null (rcc's own stdin
 	// is a terminal, or nothing).
 	NoStdin bool `json:"noStdin,omitempty"`
+	// Ports are forwarded: the daemon listens on the server's loopback,
+	// at the same port if it is free, and each connection goes to this
+	// computer's. A port taken there (another session forwards it) gets
+	// another: the daemon then changes it in Env, Files and IDE (see
+	// remapPorts).
+	Ports []int `json:"ports,omitempty"`
+	// IDE are the editors' lock files Claude Code finds its editor by
+	// (port → contents), written into the session's own ide directory;
+	// their ports are in Ports.
+	IDE map[int]json.RawMessage `json:"ide,omitempty"`
+	// Files are written into the session's directory (name → contents)
+	// before Claude Code starts: the copies of files its arguments name.
+	Files map[string][]byte `json:"files,omitempty"`
+}
+
+// loopbackRe finds a loopback address with its port (remapPorts).
+var loopbackRe = regexp.MustCompile(`(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)`)
+
+// remapPorts changes the loopback ports in s that m maps.
+func remapPorts(s string, m map[int]int) string {
+	return loopbackRe.ReplaceAllStringFunc(s, func(hp string) string {
+		sub := loopbackRe.FindStringSubmatch(hp)
+		p, _ := strconv.Atoi(sub[2])
+		if q, ok := m[p]; ok && q != p {
+			return sub[1] + ":" + strconv.Itoa(q)
+		}
+		return hp
+	})
 }
 
 type Size struct {
@@ -96,7 +138,7 @@ var claudeNames = map[string]bool{
 	"ANTHROPIC_DEFAULT_SONNET_MODEL": true, "ANTHROPIC_DEFAULT_HAIKU_MODEL": true,
 	"MAX_THINKING_TOKENS": true, "MAX_MCP_OUTPUT_TOKENS": true, "MCP_TIMEOUT": true, "MCP_TOOL_TIMEOUT": true,
 	"BASH_DEFAULT_TIMEOUT_MS": true, "BASH_MAX_TIMEOUT_MS": true, "BASH_MAX_OUTPUT_LENGTH": true,
-	"SLASH_COMMAND_TOOL_CHAR_BUDGET": true,
+	"SLASH_COMMAND_TOOL_CHAR_BUDGET": true, "ENABLE_IDE_INTEGRATION": true,
 }
 
 var claudePrefixes = []string{"CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "DISABLE_"}
@@ -160,10 +202,14 @@ func PassEnv(environ []string, claude, auth bool) map[string]string {
 	return env
 }
 
+// SSEPortEnv is the port of the editor whose terminal runs claude. rcc
+// passes it on only when it forwards that port (not as a ClaudeVar).
+const SSEPortEnv = "CLAUDE_CODE_SSE_PORT"
+
 // passable: the daemon takes these from rcc (whatever rcc sends, it never
 // takes the rest).
 func passable(k string) bool {
-	if slices.Contains(TerminalEnv, k) || slices.Contains(AuthEnv, k) {
+	if slices.Contains(TerminalEnv, k) || slices.Contains(AuthEnv, k) || k == SSEPortEnv {
 		return true
 	}
 	return ClaudeVar(k)

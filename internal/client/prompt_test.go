@@ -61,7 +61,7 @@ func TestSystemPromptMentionsEssentials(t *testing.T) {
 	p := systemPrompt(info())
 	for _, w := range []string{
 		"remote-cc session", "Linux server",
-		"Bash commands, hooks, the statusLine command and `!` commands run on the user's computer: macOS 15.1 (arm64)",
+		"Bash commands, hooks, the statusLine command, `!` commands and MCP servers that run as a command (stdio) run on the user's computer: macOS 15.1 (arm64)",
 		`hostname "mbp"`, "shell /bin/zsh",
 		"/Users/me/proj is the user's project directory", "Outside it, file tools act on the server's files",
 		"read from /root/.local/share/rcc/accounts/mbp-1 on the server",
