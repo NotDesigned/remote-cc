@@ -212,8 +212,11 @@ func TestForwardedRg(t *testing.T) {
 	}
 
 	// No rg here: the agent says so, and the shim searches on the server.
+	// (Without the end of stdin: the agent refuses before reading it, see
+	// exchange.)
 	t.Setenv("PATH", "")
-	if r = rg(rdir, []int{2}, "-l", "Hello", "."); r.failure != "rcc: "+proto.RgMissing {
+	r = exchange(t, addr, proto.Start{Cwd: rdir, Argv: []string{"rg", "-l", "Hello", "."}, Paths: []int{2}}, false)
+	if r.failure != "rcc: "+proto.RgMissing {
 		t.Fatalf("failure=%q exit=%+v", r.failure, r.exit)
 	}
 }
