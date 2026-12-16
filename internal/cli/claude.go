@@ -52,7 +52,7 @@ func asClaude(args []string) int {
 		}
 		return localClaude(args, why)
 	}
-	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version" || args[0] == "-V") {
+	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version") {
 		return claudeVersion(u.Server)
 	}
 	if len(args) > 0 && managed[args[0]] {
@@ -61,6 +61,9 @@ func asClaude(args []string) int {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fail(err)
+	}
+	if real, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = real // the session resolves it too (claude tracks cwd with pwd -P)
 	}
 	if err := procjob.KillOnExit(); err != nil {
 		fmt.Fprintln(os.Stderr, "rcc: warning: child processes may outlive rcc:", err)
@@ -113,6 +116,9 @@ func standInTarget() (rcb.Use, error) {
 // but never the home directory or above; else cwd.
 func projectRoot(cwd string) string {
 	home, _ := os.UserHomeDir()
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
 	for d := cwd; ; d = filepath.Dir(d) {
 		if d == home || filepath.Dir(d) == d {
 			return cwd
