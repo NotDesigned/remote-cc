@@ -164,7 +164,7 @@ out=$(cd "$repo" && RCC_FORWARD_AUTH=1 ANTHROPIC_BASE_URL=http://127.0.0.1:8766 
 kill "$mock" 2>/dev/null || true
 case "$out" in '{'*'"result":"DONE"'*) ;; *) fail "claude through remote-cc, stdout: $out" ;; esac
 case "$(cat /tmp/mock-results2)" in *"$(uname -n)"*"$repo"*) ;; *) fail "claude through remote-cc: $(cat /tmp/mock-results2)" ;; esac
-"$HOME/rcc-bin/claude" --version | grep -q "(Claude Code)" || fail "claude --version through remote-cc"
+(cd "$repo" && "$HOME/rcc-bin/claude" --version) | grep -q "(Claude Code)" || fail "claude --version through remote-cc"
 [ "$(cd / && RCC_REAL_CLAUDE=/bin/echo "$HOME/rcc-bin/claude" local-one)" = local-one ] || fail "outside a host use directory: not the local claude"
 (cd "$repo" && remote-cc host use --clear >/dev/null)
 
