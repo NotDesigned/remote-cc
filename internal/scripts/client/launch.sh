@@ -1,8 +1,8 @@
 # shellcheck shell=sh
-# Run by the session daemon in Claude Code's pseudo-terminal once the project
-# directory is mounted: sets up the environment, then starts Claude Code in
-# the project directory inside the session's mount namespace. Arguments:
-# claude's.
+# Run by the session daemon in Claude Code's pseudo-terminal (or with pipes
+# for its stdio) once the project directory is mounted: sets up the
+# environment, then starts Claude Code in CWD (default: the project
+# directory) inside the session's mount namespace. Arguments: claude's.
 : "${R:?}" "${RUN:?}" "${CACHE:?}" "${SHIM_SHA:?}" "${CLAUDE:?}"
 pid=$(cat "$RUN/pid")
 RCC_TOKEN=$(cat "$RUN/token")
@@ -16,6 +16,9 @@ if [ "${LOCAL_GIT:-1}" = 1 ]; then
   export RCC_REAL_GIT PATH="$CACHE/shims/$SHIM_SHA/bin:$PATH"
 fi
 rcb_guard
+# A profile's account is the session's identity: no credentials from the
+# program that ran rcc (RCC_FORWARD_AUTH) replace it.
+[ -z "${RCB_NODE:-}" ] || unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_TOKEN
 account_env
 # As root, Claude Code refuses --dangerously-skip-permissions unless IS_SANDBOX=1.
 [ "${SANDBOX:-0}" = 1 ] && export IS_SANDBOX=1
@@ -27,4 +30,4 @@ else
   set -- "$CLAUDE" "$@"
 fi
 # shellcheck disable=SC2016 # $1 expands in the inner shell
-exec nsenter -t "$pid" -m -- sh -c 'cd "$1" && shift && exec "$@"' sh "$R" "$@"
+exec nsenter -t "$pid" -m -- sh -c 'cd "$1" && shift && exec "$@"' sh "${CWD:-$R}" "$@"

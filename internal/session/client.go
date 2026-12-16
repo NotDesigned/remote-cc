@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"sync"
 	"time"
 
@@ -32,6 +31,19 @@ type ClientConfig struct {
 	Stdout, Stderr io.Writer
 	Terminal       Terminal // nil: not a terminal (no raw mode, fixed size)
 	Env            map[string]string
+	// Pipe runs Claude Code without a pseudo-terminal: Stdin, Stdout and
+	// Stderr are its own, byte for byte, and the end of Stdin reaches it
+	// (unless NoStdin: its stdin is then /dev/null and Stdin is not read).
+	// Terminal must be nil.
+	Pipe, NoStdin bool
+	// Signals (pipe mode) carries the names of signals for Claude Code
+	// ("INT", "TERM", "HUP"). One that comes while the connection is down
+	// gives up reconnecting.
+	Signals <-chan string
+	// Extra are more directories to mount, besides the project directory
+	// (the daemon's EXTRA): each is served by ExtraFiles.
+	Extra      []string
+	ExtraFiles func(dir string, rw io.ReadWriteCloser) error
 
 	// Hangup ends Claude Code (SIGHUP to it on the server).
 	Hangup <-chan struct{}
@@ -139,7 +151,7 @@ func Run(cfg ClientConfig) (int, error) {
 		default:
 		}
 	})
-	status := &statusLine{out: cfg.Stderr, width: func() int {
+	status := &statusLine{out: cfg.Stderr, plain: cfg.Pipe, width: func() int {
 		if cfg.Terminal != nil {
 			if s, ok := cfg.Terminal.Size(); ok {
 				return int(s.Cols)
@@ -166,6 +178,16 @@ func Run(cfg ClientConfig) (int, error) {
 		return 1, err
 	}
 	go cfg.Files(fs)
+	for _, dir := range cfg.Extra {
+		es, err := mux.OpenStream()
+		if err == nil {
+			_, err = es.Write(append([]byte{kindExtra}, dir+"\n"...))
+		}
+		if err != nil {
+			return 1, err
+		}
+		go cfg.ExtraFiles(dir, es)
+	}
 	ts, err := open(kindTerminal)
 	if err != nil {
 		return 1, err
@@ -177,12 +199,12 @@ func Run(cfg ClientConfig) (int, error) {
 			size = s
 		}
 	}
-	if err := pc.WriteJSON(tOpen, Open{Size: size, Env: cfg.Env}); err != nil {
+	if err := pc.WriteJSON(tOpen, Open{Size: size, Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin}); err != nil {
 		return 1, err
 	}
 	go cfg.Commands(mux)
 
-	if cfg.Terminal != nil {
+	if cfg.Terminal != nil && !cfg.Pipe {
 		if restore, err := cfg.Terminal.MakeRaw(); err == nil {
 			defer restore()
 		}
@@ -196,9 +218,14 @@ func Run(cfg ClientConfig) (int, error) {
 	}
 
 	gate := newCtrlC()
-	go forwardKeys(cfg.Stdin, pc, gate)
+	switch {
+	case !cfg.Pipe:
+		go forwardKeys(cfg.Stdin, pc, gate)
+	case !cfg.NoStdin:
+		go forwardStdin(cfg.Stdin, pc)
+	}
 	results := make(chan result, 1)
-	go func() { results <- readTerminal(pc, stdout) }()
+	go func() { results <- readTerminal(pc, stdout, cfg.Stderr) }()
 
 	// redrawAfterStatus ends the status line. If it was shown, it took a
 	// line of the screen: Claude Code draws its interface again.
@@ -269,6 +296,9 @@ func Run(cfg ClientConfig) (int, error) {
 		case <-hangup:
 			hangup = nil
 			pc.Write(tHangup, nil)
+		case name := <-cfg.Signals:
+			cfg.Logf("signal %s for Claude Code", name)
+			pc.WriteJSON(tSignal, proto.Signal{Name: name})
 		case <-done:
 			gate.lost()
 			cfg.Logf("connection lost: %v", link.LastError())
@@ -352,9 +382,26 @@ type result struct {
 	err  error
 }
 
-// readTerminal copies Claude Code's terminal to out until the session
-// ends, and tells how it ended.
-func readTerminal(pc *proto.Conn, out io.Writer) result {
+// forwardStdin (pipe mode) sends stdin to Claude Code as it is, and its
+// end.
+func forwardStdin(stdin io.Reader, pc *proto.Conn) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := stdin.Read(buf)
+		if n > 0 && pc.Write(tData, buf[:n]) != nil {
+			return
+		}
+		if err != nil {
+			pc.Write(tStdinEOF, nil)
+			return
+		}
+	}
+}
+
+// readTerminal copies Claude Code's terminal (or, with pipes, its stdout)
+// to out and its stderr to errOut until the session ends, and tells how it
+// ended.
+func readTerminal(pc *proto.Conn, out, errOut io.Writer) result {
 	for {
 		f, err := pc.Read()
 		if err != nil {
@@ -363,6 +410,8 @@ func readTerminal(pc *proto.Conn, out io.Writer) result {
 		switch f.Type {
 		case tData:
 			out.Write(f.Payload)
+		case tStderr:
+			errOut.Write(f.Payload)
 		case tExit:
 			var e Exit
 			json.Unmarshal(f.Payload, &e)
@@ -417,6 +466,10 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 		status.final("gave up reconnecting")
 		return nil, fmt.Errorf("gave up reconnecting; the session on the server ends by itself within %v", cfg.Grace)
 	}
+	signalled := func(name string) (<-chan struct{}, error) {
+		status.final("SIG" + name + " while reconnecting; giving up")
+		return nil, fmt.Errorf("SIG%s while reconnecting; the session on the server ends by itself within %v", name, cfg.Grace)
+	}
 	if cfg.Reconnecting != nil && pending == nil {
 		cfg.Reconnecting(link.LastError())
 	}
@@ -427,6 +480,8 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 				return gaveUp()
 			case <-hangup:
 				return nil, errLostWhileEnding
+			case name := <-cfg.Signals:
+				return signalled(name)
 			case <-netChanged:
 			case <-time.After(wait):
 			}
@@ -449,6 +504,8 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 			return gaveUp()
 		case <-hangup:
 			return nil, errLostWhileEnding
+		case name := <-cfg.Signals:
+			return signalled(name)
 		}
 		if r.err == nil {
 			cfg.Logf("reconnected after %d attempt(s), %v", attempt+1, time.Since(start).Round(time.Millisecond))
@@ -480,15 +537,4 @@ func waitFlushed(link *resume.Conn, done <-chan struct{}, limit time.Duration) {
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-}
-
-// LocalEnv is the terminal environment to pass on (TerminalEnv from os).
-func LocalEnv() map[string]string {
-	env := map[string]string{}
-	for _, k := range TerminalEnv {
-		if v := os.Getenv(k); v != "" {
-			env[k] = v
-		}
-	}
-	return env
 }

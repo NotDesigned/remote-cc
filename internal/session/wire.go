@@ -11,8 +11,11 @@
 // Over that connection both sides run a resumable stream (internal/resume)
 // and, on top of it, yamux streams:
 //
-//	T  terminal: Claude Code's pseudo-terminal ↔ this terminal (opened here)
+//	T  terminal: Claude Code's pseudo-terminal ↔ this terminal, or its
+//	   stdin, stdout and stderr as pipes when rcc runs without a terminal
+//	   (opened here)
 //	F  files: sshfs on the server ↔ the SFTP server here (opened here)
+//	E  another directory to mount (--add-dir): sshfs ↔ SFTP (opened here)
 //	…  one stream per command rcc-shim runs (opened by the daemon)
 //
 // When the connection drops, rcc connects again and both sides resume where
@@ -25,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +42,7 @@ import (
 const (
 	kindTerminal = 'T'
 	kindFiles    = 'F'
+	kindExtra    = 'E' // followed by the directory's path and a newline
 )
 
 // Frames on the terminal stream (proto framing).
@@ -49,13 +54,24 @@ const (
 	tExit   proto.FrameType = 5 // JSON Exit, daemon → here
 	tError  proto.FrameType = 6 // message, daemon → here: the session could not start
 	tRedraw proto.FrameType = 7 // here → daemon: have Claude Code draw its interface again
+	// Pipe mode (Open.Pipe): tData carries stdin (here → daemon) and
+	// stdout (daemon → here).
+	tStderr   proto.FrameType = 8  // raw bytes, daemon → here
+	tStdinEOF proto.FrameType = 9  // here → daemon: stdin ended
+	tSignal   proto.FrameType = 10 // JSON proto.Signal, here → daemon: to Claude Code's process group
 )
 
-// Open starts the terminal: its size and the environment Claude Code gets
-// from this terminal (TERM, locale).
+// Open starts Claude Code: its terminal's size, or pipes, and the
+// environment it gets from here (see PassEnv).
 type Open struct {
 	Size
 	Env map[string]string `json:"env,omitempty"`
+	// Pipe: no pseudo-terminal; Claude Code's stdin, stdout and stderr are
+	// pipes, as when a program runs claude with its output captured.
+	Pipe bool `json:"pipe,omitempty"`
+	// NoStdin (with Pipe): Claude Code's stdin is /dev/null (rcc's own stdin
+	// is a terminal, or nothing).
+	NoStdin bool `json:"noStdin,omitempty"`
 }
 
 type Size struct {
@@ -70,6 +86,88 @@ type Exit struct {
 // TerminalEnv lists the variables passed from this terminal to Claude Code,
 // as ssh -t would (TERM) plus what a SendEnv setup usually adds.
 var TerminalEnv = []string{"TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TERM_PROGRAM"}
+
+// claudeNames are variables that configure Claude Code itself, passed on
+// when rcc stands in for claude (the program that ran it set them for
+// claude). Everything under claudePrefixes counts too, except noClaude.
+var claudeNames = map[string]bool{
+	"NO_COLOR": true, "FORCE_COLOR": true,
+	"ANTHROPIC_MODEL": true, "ANTHROPIC_SMALL_FAST_MODEL": true, "ANTHROPIC_DEFAULT_OPUS_MODEL": true,
+	"ANTHROPIC_DEFAULT_SONNET_MODEL": true, "ANTHROPIC_DEFAULT_HAIKU_MODEL": true,
+	"MAX_THINKING_TOKENS": true, "MAX_MCP_OUTPUT_TOKENS": true, "MCP_TIMEOUT": true, "MCP_TOOL_TIMEOUT": true,
+	"BASH_DEFAULT_TIMEOUT_MS": true, "BASH_MAX_TIMEOUT_MS": true, "BASH_MAX_OUTPUT_LENGTH": true,
+	"SLASH_COMMAND_TOOL_CHAR_BUDGET": true,
+}
+
+var claudePrefixes = []string{"CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "DISABLE_"}
+
+// noClaude are variables under claudePrefixes that must not reach the
+// server's Claude Code: rcc's own setup, credentials (AuthEnv), another
+// provider's switches (they need its credentials there), and paths or
+// ports on this computer.
+var noClaude = map[string]bool{
+	"CLAUDE_CODE_SHELL_PREFIX": true, "CLAUDE_CODE_OAUTH_TOKEN": true, "CLAUDE_CODE_OAUTH_REFRESH_TOKEN": true,
+	"CLAUDE_CODE_USE_BEDROCK": true, "CLAUDE_CODE_USE_VERTEX": true, "CLAUDE_CODE_USE_FOUNDRY": true,
+	"CLAUDE_CODE_SKIP_BEDROCK_AUTH": true, "CLAUDE_CODE_SKIP_VERTEX_AUTH": true, "CLAUDE_CODE_SKIP_FOUNDRY_AUTH": true,
+	"CLAUDE_CODE_GIT_BASH_PATH": true, "CLAUDE_CODE_TMPDIR": true, "CLAUDE_CODE_SSE_PORT": true,
+	"CLAUDE_CODE_CLIENT_CERT": true, "CLAUDE_CODE_CLIENT_KEY": true, "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": true,
+	"CLAUDE_CODE_ENTRYPOINT_PATH": true,
+}
+
+// AuthEnv are the credentials and API endpoint a program may set for
+// claude. They are passed on only when asked (RCC_FORWARD_AUTH=1), never
+// for a remote-claude-browser profile: the container's Claude account is
+// the session's identity.
+var AuthEnv = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"}
+
+// ClaudeVar reports whether k configures Claude Code and may be passed on
+// (not counting AuthEnv).
+func ClaudeVar(k string) bool {
+	if claudeNames[k] {
+		return true
+	}
+	if noClaude[k] {
+		return false
+	}
+	for _, p := range claudePrefixes {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// PassEnv picks from environ what Claude Code on the server gets from
+// here: the terminal's variables, with claude the variables that configure
+// Claude Code (ClaudeVar), and with auth the credentials (AuthEnv).
+func PassEnv(environ []string, claude, auth bool) map[string]string {
+	keep := map[string]bool{}
+	for _, k := range TerminalEnv {
+		keep[k] = true
+	}
+	if auth {
+		for _, k := range AuthEnv {
+			keep[k] = true
+		}
+	}
+	env := map[string]string{}
+	for _, kv := range environ {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && v != "" && (keep[k] || (claude && ClaudeVar(k))) {
+			env[k] = v
+		}
+	}
+	return env
+}
+
+// passable: the daemon takes these from rcc (whatever rcc sends, it never
+// takes the rest).
+func passable(k string) bool {
+	if slices.Contains(TerminalEnv, k) || slices.Contains(AuthEnv, k) {
+		return true
+	}
+	return ClaudeVar(k)
+}
 
 // DefaultGrace is how long the daemon keeps a session without a connection.
 const DefaultGrace = 10 * time.Minute

@@ -76,8 +76,12 @@ func runRCBUse(in *invocation) int {
 	host := ""
 	if len(in.pos) == 2 {
 		host = in.pos[1]
-	} else if _, host, err = rcbDefaults(p.ID); err != nil {
-		return fail(err)
+	} else {
+		u, err := rcbDefaults(p.ID)
+		if err != nil {
+			return fail(err)
+		}
+		host = u.Server
 	}
 	cwd, err := os.Getwd()
 	if err != nil {

@@ -129,8 +129,12 @@ func (a *Agent) handle(nc net.Conn) {
 
 	dir := pathmap.ToLocal(runtime.GOOS, st.Cwd)
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		c.Write(proto.TError, []byte(fmt.Sprintf("rcc: working directory %q does not exist on the local machine", dir)))
-		return
+		home, herr := os.UserHomeDir()
+		if !st.Exec || herr != nil {
+			c.Write(proto.TError, []byte(fmt.Sprintf("rcc: working directory %q does not exist on the local machine", dir)))
+			return
+		}
+		dir = home
 	}
 
 	exit, err := a.run(c, &st, dir)
@@ -145,6 +149,9 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	var cmd *exec.Cmd
 	var err error
 	switch {
+	case st.Exec && len(st.Argv) > 0:
+		// Through the shell, as Claude's commands: its PATH and lookups.
+		cmd = exec.Command(a.shell, append([]string{"-c", wrapScript(`exec "$@"`), "rcc-exec"}, st.Argv...)...)
 	case len(st.Argv) == 0:
 		cmd = exec.Command(a.shell, "-c", wrapScript(st.Cmd))
 	case st.Argv[0] == "rg":
@@ -164,14 +171,15 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	var flush func() error
 	if len(st.Argv) > 0 {
 		st.Cmd = strings.Join(st.Argv, " ") // for the log
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && !st.Exec {
 			// The output's C:/… paths go back to the server's /c/… form.
 			dw := &driveWriter{w: stdout, json: st.Argv[0] == "rg"}
 			stdout, flush = dw, dw.Flush
 		}
 	}
 	cmd.Dir = dir
-	cmd.Env = mergeEnv(os.Environ(), st.Env)
+	// RCC_NESTED: a claude the command runs is the local one (cli.asClaude).
+	cmd.Env = append(mergeEnv(os.Environ(), st.Env), "RCC_NESTED=1")
 	cmd.Stdout = stdout
 	cmd.Stderr = proto.ChunkWriter{C: c, T: proto.TStderr}
 	// Background jobs may keep stdout open forever; stop waiting for them

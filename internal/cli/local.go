@@ -56,7 +56,10 @@ func runHostList(*invocation) int {
 		}
 		note := ""
 		if here && use.Server == h.Alias {
-			note = "default in " + dir + " (rcb use)"
+			note = "default in " + dir + " (host use)"
+			if use.Profile != "" {
+				note = "default in " + dir + " (rcb use)"
+			}
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", h.Alias, server, user, note)
 	}
@@ -125,6 +128,7 @@ func runUpdate(in *invocation) int {
 		return fail(fmt.Errorf("update failed: %w", err))
 	}
 	fmt.Printf("updated %s to %s\nservers: run `%s server update SERVER` to update a remote-cc server\n", exe, tag, remote.Prog)
+	refreshStandIns(exe)
 	return 0
 }
 

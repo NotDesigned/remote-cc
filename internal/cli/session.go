@@ -74,12 +74,17 @@ func account(in *invocation, action string) int {
 func sessionTarget(in *invocation, c *client.Config) ([]string, error) {
 	sel, pos := in.s("--rcb"), in.pos
 	if len(pos) == 0 {
-		var host string
-		var err error
-		if sel, host, err = rcbDefaults(sel); err != nil {
+		u, err := rcbDefaults(sel)
+		if err != nil {
 			return nil, badUsage{err}
 		}
-		pos = []string{host}
+		sel, pos = u.Profile, []string{u.Server}
+		if c.Account == "" {
+			c.Account = u.Account
+		}
+		if c.Profile == "" {
+			c.Profile = u.History
+		}
 	}
 	if err := withRCB(c, sel); err != nil {
 		return nil, err
@@ -158,27 +163,33 @@ func pickProfile(ps []rcb.Profile) (rcb.Profile, error) {
 	return ps[n-1], nil
 }
 
-// rcbDefaults fills in what a command left out: the profile (and server)
-// remembered for this directory, else the only remote-cc server here.
-func rcbDefaults(sel string) (profile, host string, err error) {
+// rcbDefaults fills in what a command left out: what was remembered for
+// this directory (a profile and server with rcb use, a server, account and
+// history profile with host use); with a profile (sel), its server, else
+// the only remote-cc server here.
+func rcbDefaults(sel string) (rcb.Use, error) {
 	cwd, _ := os.Getwd()
 	u, dir, ok := rcb.Lookup(cwd)
 	if sel == "" {
 		if !ok {
-			return "", "", errors.New("no HOST given, and this directory has no profile (rcb use PROFILE)")
+			return u, errors.New("no HOST given, and none is set for this directory (host use HOST, or rcb use PROFILE)")
 		}
-		fmt.Fprintf(os.Stderr, "rcc: using profile %s on %s (set for %s)\n", u.Profile, u.Server, dir)
-		return u.Profile, u.Server, nil
+		if u.Profile != "" {
+			fmt.Fprintf(os.Stderr, "rcc: using profile %s on %s (set for %s)\n", u.Profile, u.Server, dir)
+		} else {
+			fmt.Fprintf(os.Stderr, "rcc: using %s (set for %s)\n", u.Server, dir)
+		}
+		return u, nil
 	}
 	if ok && u.Server != "" {
-		return sel, u.Server, nil
+		return rcb.Use{Profile: sel, Server: u.Server}, nil
 	}
 	switch servers := sshconf.Aliases(); len(servers) {
 	case 1:
-		return sel, servers[0], nil
+		return rcb.Use{Profile: sel, Server: servers[0]}, nil
 	case 0:
-		return "", "", errors.New("no remote-cc server on this machine yet (device join one first)")
+		return rcb.Use{}, errors.New("no remote-cc server on this machine yet (device join one first)")
 	default:
-		return "", "", fmt.Errorf("which server? give HOST, one of: %s", strings.Join(servers, ", "))
+		return rcb.Use{}, fmt.Errorf("which server? give HOST, one of: %s", strings.Join(servers, ", "))
 	}
 }

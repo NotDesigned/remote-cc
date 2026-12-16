@@ -85,7 +85,7 @@ var flagKinds = map[string]flagKind{
 	"--account": strFlag, "--profile": strFlag, "--claude": strFlag, "--rcb": strFlag,
 	"--no-prompt": boolFlag, "--no-is-sandbox": boolFlag, "--remote-git": boolFlag, "--clear": boolFlag,
 	// this machine
-	"--alias": strFlag, "--ttl": strFlag, "--version": strFlag, "--check": boolFlag,
+	"--alias": strFlag, "--ttl": strFlag, "--version": strFlag, "--check": boolFlag, "--dir": strFlag,
 	// servers
 	"--install-dir": strFlag, "--data": strFlag, "--image": strFlag, "--public-host": strFlag, "--name": strFlag,
 	"--user": strFlag, "--port": strFlag, "--bind": strFlag, "--forget": strFlag, "--key": listFlag,
@@ -245,6 +245,27 @@ environment:
 			flags: []string{"--account", "--claude", "--rcb"}, nargs: [2]int{0, 2}, run: runDoctor},
 		{name: "host list", group: gLocal, summary: "the HOSTs on this computer (server setup and device join add them)",
 			help: hostHelp, nargs: [2]int{0, 0}, run: runHostList},
+		{name: "host use", args: "[--account NAME] [--profile NAME] HOST | --clear", short: "HOST | --clear", group: gLocal,
+			summary: "remember HOST for this directory; then just: rcc (and claude, see claude install)",
+			help: hostHelp + "\n--account NAME, --profile NAME: the Claude account and history for sessions here.\n" +
+				"--clear: forget what was set for this directory (with host use or rcb use).",
+			flags: []string{"--account", "--profile", "--clear"}, nargs: [2]int{0, 1}, run: runHostUse},
+		{name: "claude install", args: "[--dir DIR] [--force]", group: gLocal,
+			summary: "a claude command for programs that run claude (SDKs, editors, scripts)",
+			help: "DIR (default: rcc/bin in your data directory) gets a claude that is this program: " + standInMarker + ".\n" +
+				"In a directory set up with host use or rcb use it runs Claude Code in that container, its\n" +
+				"arguments, input and output as they are; elsewhere it runs the local claude.\n" +
+				"--force: replace a claude in DIR that is not remote-cc.\n" +
+				"environment of that claude:\n" +
+				"  RCC_HOST=HOST          use HOST (local: the local claude) whatever the directory\n" +
+				"  RCC_RCB=PROFILE, RCC_ACCOUNT=NAME, RCC_PROFILE=NAME   --rcb, --account, --profile\n" +
+				"  RCC_PROMPT=0           no remote-cc system prompt\n" +
+				"  RCC_FORWARD_AUTH=1     pass on ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL and the like (not with RCB)\n" +
+				"  RCC_LOCAL_MCP=0        --mcp-config's command servers run in the container, not here\n" +
+				"  RCC_HISTORY_MIRROR=1   copy the conversation's transcript to ~/.claude here afterwards\n" +
+				"  RCC_REAL_CLAUDE=PATH   the local claude\n" +
+				"  RCC_VERBOSE=1          like -v",
+			flags: []string{"--dir", "--force"}, nargs: [2]int{0, 0}, run: runClaudeInstall},
 		account("login", acctArgs, "sign in to Claude, for one account"),
 		account("logout", acctArgs, "sign out"),
 		account("status", acctArgs, "the account's login state"),
@@ -362,6 +383,8 @@ func Main(args []string, version string) int {
 	switch prog {
 	case "rcc-shim", "git", "rg": // a development build uploaded as the shim (bin/git, rg/rg too)
 		return shimcmd.Main(args)
+	case "claude": // claude install's link or copy
+		return asClaude(args[1:])
 	}
 	remote.Prog = prog
 	args = args[1:]

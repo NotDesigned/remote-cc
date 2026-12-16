@@ -11,10 +11,13 @@ import (
 	"remote-cc/internal/atomicfile"
 )
 
-// Use is what `rcb use` remembers for a project directory.
+// Use is what `rcb use` or `host use` remembers for a project directory.
 type Use struct {
-	Profile string `json:"profile"` // profile id
+	Profile string `json:"profile"` // profile id ("" with host use)
 	Server  string `json:"server"`  // ssh alias of the remote-cc server
+	// host use: the Claude account and history profile ("" = default).
+	Account string `json:"account,omitempty"`
+	History string `json:"history,omitempty"`
 }
 
 func dirsPath() (string, error) {
@@ -56,6 +59,22 @@ func parseDirs(p string, b []byte) (map[string]Use, error) {
 // Remember stores u for dir (an absolute path). A damaged file is kept as a
 // copy (named in the error) and not replaced.
 func Remember(dir string, u Use) error {
+	return change(func(m map[string]Use) { m[filepath.Clean(dir)] = u })
+}
+
+// Forget drops what was remembered for dir itself, and tells whether there
+// was anything.
+func Forget(dir string) (bool, error) {
+	var had bool
+	err := change(func(m map[string]Use) {
+		_, had = m[filepath.Clean(dir)]
+		delete(m, filepath.Clean(dir))
+	})
+	return had, err
+}
+
+// change applies f to the remembered directories.
+func change(f func(map[string]Use)) error {
 	p, err := dirsPath()
 	if err != nil {
 		return err
@@ -71,13 +90,14 @@ func Remember(dir string, u Use) error {
 			}
 			return nil, err
 		}
-		m[filepath.Clean(dir)] = u
+		f(m)
 		b, _ := json.MarshalIndent(m, "", "  ")
 		return append(b, '\n'), nil
 	})
 }
 
-// Lookup finds what was remembered for dir or its nearest parent, and that directory.
+// Lookup finds what was remembered for dir or its nearest parent (a profile
+// with rcb use, or just a server with host use), and that directory.
 func Lookup(dir string) (Use, string, bool) {
 	m, err := loadDirs()
 	if err != nil {
@@ -89,7 +109,7 @@ func Lookup(dir string) (Use, string, bool) {
 	}
 	d := filepath.Clean(dir)
 	for {
-		if u, ok := m[d]; ok && u.Profile != "" {
+		if u, ok := m[d]; ok && (u.Profile != "" || u.Server != "") {
 			return u, d, true
 		}
 		parent := filepath.Dir(d)

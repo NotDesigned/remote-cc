@@ -20,6 +20,10 @@ type statusLine struct {
 	mu    sync.Mutex
 	out   io.Writer
 	width func() int // the terminal's width, 0 if unknown
+	// plain: no terminal to draw on (pipe mode); each new message is a
+	// line of its own, and nothing is erased.
+	plain   bool
+	printed string // plain: the last message printed
 
 	msg     string
 	showAt  time.Time // zero: not active
@@ -68,6 +72,13 @@ func (s *statusLine) set(msg string) {
 }
 
 func (s *statusLine) draw() {
+	if s.plain {
+		if s.msg != s.printed {
+			io.WriteString(s.out, "rcc: "+s.msg+"\n")
+			s.printed = s.msg
+		}
+		return
+	}
 	msg := "rcc: " + s.msg
 	if w := s.width(); w > 0 {
 		msg = truncate(msg, w-1)
@@ -109,6 +120,10 @@ func (s *statusLine) final(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stop()
+	if s.plain {
+		io.WriteString(s.out, "rcc: "+msg+"\n")
+		return
+	}
 	io.WriteString(s.out, "\r\nrcc: "+msg+"\r\n")
 }
 

@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -26,11 +27,15 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 
 	"remote-cc/internal/agent"
 	"remote-cc/internal/embedded"
@@ -64,6 +69,19 @@ type Config struct {
 	RCB *rcb.Profile
 	// RCBLink reaches the workbench RCB came from (grants, exit checks, logins).
 	RCBLink *rcb.Link
+	// Cwd is Claude Code's working directory, Dir or inside it (default Dir).
+	Cwd string
+	// ClaudeEnv passes on the variables that configure Claude Code
+	// (session.ClaudeVar), and ForwardAuth the credentials (session.AuthEnv;
+	// never with RCB): rcc stands in for claude for another program.
+	ClaudeEnv, ForwardAuth bool
+	// NoLocalMCP keeps the stdio MCP servers of --mcp-config on the server
+	// (by default they run here; see rewriteArgs).
+	NoLocalMCP bool
+	// MirrorHistory copies the transcripts of Cwd's conversations into the
+	// local Claude Code's projects directory once Claude Code exits
+	// (mirrorHistory), for programs that read them there.
+	MirrorHistory bool
 }
 
 // rcbVars are the run/auth script parameters for a profile ("" without one).
@@ -87,7 +105,12 @@ type session struct {
 	id    string
 	grant string // the session's grant from remote-claude-browser (--rcb)
 
-	local, remote string // project dir on A (native) and on the server
+	local, remote string   // project dir on A (native) and on the server
+	cwd           string   // Claude Code's working directory on the server
+	localCwd      string   // and here
+	extra         []string // more directories mounted (server form; --add-dir)
+	pipe          bool     // no terminal: Claude Code's stdio are pipes
+	ended         bool     // the daemon told Claude Code's exit: it ends the server side itself
 	facts         map[string]string
 	acct          string // account config dir, "" = default
 	autoAccount   bool   // acct is this machine's own account
@@ -96,6 +119,7 @@ type session struct {
 	run           string // per-session dir on the server (under cacheDir)
 
 	hangup   chan struct{}      // closed on SIGTERM/SIGHUP: end Claude Code
+	signals  <-chan string      // pipe mode: signals for Claude Code
 	prefetch <-chan grantResult // --rcb: the first grant, fetched during the probe
 	// held is the probe's ssh session, waiting to start the session on (nil
 	// once used, and for account commands).
@@ -154,6 +178,18 @@ func Run(cfg Config) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	localCwd := local
+	if cfg.Cwd != "" {
+		if localCwd, err = filepath.Abs(cfg.Cwd); err == nil {
+			localCwd, err = filepath.EvalSymlinks(localCwd)
+		}
+		if err != nil {
+			return 1, err
+		}
+		if !within(localCwd, local, string(filepath.Separator)) {
+			return 1, fmt.Errorf("%s is not inside %s", localCwd, local)
+		}
+	}
 	logf := func(f string, a ...any) {
 		if cfg.Verbose {
 			fmt.Fprintf(os.Stderr, "rcc: "+f+"\n", a...)
@@ -192,6 +228,8 @@ func Run(cfg Config) (int, error) {
 	}
 	defer s.close()
 	s.local, s.remote = local, pathmap.ToRemote(runtime.GOOS, local)
+	s.localCwd, s.cwd = localCwd, pathmap.ToRemote(runtime.GOOS, localCwd)
+	s.pipe = live.StdTerminal() == nil
 	s.prefetch = prefetch
 	if err := <-shellOK; err != nil {
 		logger.Printf("shell check failed: %v", err)
@@ -200,24 +238,34 @@ func Run(cfg Config) (int, error) {
 
 	// SIGTERM/SIGHUP (terminal closed, kill): end Claude Code on the server
 	// and fall through to the normal teardown.
+	// With pipes, signals go to Claude Code as they are (see start).
 	s.hangup = make(chan struct{})
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigs)
-	go func() {
-		<-sigs
-		close(s.hangup)
-	}()
+	if !s.pipe {
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, syscall.SIGTERM, syscall.SIGHUP)
+		defer signal.Stop(sigs)
+		go func() {
+			<-sigs
+			close(s.hangup)
+		}()
+	}
 	if err := s.check(); err != nil {
 		return 1, err
 	}
 	if s.facts["update_pending"] == "1" {
 		fmt.Fprintln(os.Stderr, "rcc: a server update for your container is waiting; it is applied once none of your sessions on it runs")
 	}
-	return s.startRCB(func(grant string) (int, error) {
+	code, err := s.startRCB(func(grant string) (int, error) {
 		s.grant = grant
 		return s.start(ag, token, logger, logFile)
 	})
+	if cfg.MirrorHistory && s.ended {
+		if merr := s.mirrorHistory(); merr != nil {
+			logger.Printf("history mirror: %v", merr)
+			fmt.Fprintf(os.Stderr, "rcc: copying the transcript here failed: %v\n", merr)
+		}
+	}
+	return code, err
 }
 
 func (s *session) check() error {
@@ -323,19 +371,34 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 	if err != nil {
 		return 1, err
 	}
+	// Files and directories the arguments name here (rewriteArgs).
+	ae := argsEnv{Cwd: s.localCwd, Run: s.run}
+	if !s.cfg.NoLocalMCP {
+		ae.MCP = func(b []byte) ([]byte, error) { return localMCP(b, s.shimPath(shimSHA), "unix:"+s.run+"/s", token) }
+	}
+	rw, err := rewriteArgs(s.cfg.ClaudeArgs, ae)
+	if err != nil {
+		return 1, err
+	}
+	if err := s.mounts(rw.Dirs); err != nil {
+		return 1, err
+	}
 	homeCfg := shadowHome(s.facts, s.acct, s.ccfg)
 	s.conn.Logf("~/.claude in the session: %s", map[bool]string{true: "the account's config dir", false: "unchanged"}[homeCfg != ""])
 	common := remote.Vars("RUN", s.run, "CACHE", s.cacheDir(), "R", s.remote, "PROF", s.prof, "CFG", s.ccfg,
-		"ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "HOMECFG", homeCfg, "SHIM_SHA", shimSHA)
+		"ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "HOMECFG", homeCfg, "SHIM_SHA", shimSHA, "EXTRA", strings.Join(s.extra, "\n"))
 	// Normally the daemon has already removed everything; this covers a
 	// session that never started.
 	defer func() {
+		if s.ended {
+			return
+		}
 		c := s.conn.Script(false, []string{"-o", "ConnectTimeout=10"}, common+scripts.Get("client/cleanup.sh"))
 		c.Stdout, c.Stderr = logFile, logFile
 		c.Run()
 	}()
 
-	claudeArgs := s.cfg.ClaudeArgs
+	claudeArgs := rw.Args
 	if !s.cfg.NoPrompt {
 		var added bool
 		p := localPromptInfo(ag.Shell())
@@ -344,8 +407,8 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 		s.conn.Logf("system prompt appended: %v", added)
 	}
 	sandbox := s.facts["uid"] == "0" && !s.cfg.NoIsSandbox
-	launch := common + remote.Vars("CLAUDE", s.facts["claude"], "SANDBOX", remote.Bool(sandbox), "LOCAL_GIT", remote.Bool(!s.cfg.RemoteGit)) +
-		rcbVars(s.cfg.RCB, true) + remote.Vars("RCB_GRANT", s.grant) + remote.SetArgs(claudeArgs) + scripts.Client("client/launch.sh")
+	launch := common + remote.Vars("CLAUDE", s.facts["claude"], "SANDBOX", remote.Bool(sandbox), "LOCAL_GIT", remote.Bool(!s.cfg.RemoteGit), "CWD", s.cwd) +
+		rcbVars(s.cfg.RCB, true) + remote.Vars("RCB_GRANT", s.grant) + remote.SetArgs(claudeArgs) + writeFiles(rw.Files) + scripts.Client("client/launch.sh")
 
 	var startErr bytes.Buffer
 	connect := func(first bool) (io.ReadWriteCloser, error) {
@@ -369,11 +432,24 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 		return remote.StartPipe(s.conn.Script(false, opts, script), stderr)
 	}
 
-	// Raw mode carries Ctrl-C to Claude Code; without a terminal, keep it
-	// from killing rcc before it can clean up.
-	signal.Ignore(os.Interrupt)
-	defer signal.Reset(os.Interrupt)
-	s.conn.Logf("mount=%s", s.remote)
+	// Raw mode carries Ctrl-C to Claude Code; with pipes, SIGINT, SIGTERM
+	// and SIGHUP go to it as they are, and rcc ends when it does.
+	if s.pipe {
+		sigs := make(chan os.Signal, 4)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer signal.Stop(sigs)
+		names := make(chan string, 4)
+		go func() {
+			for sig := range sigs {
+				names <- map[os.Signal]string{os.Interrupt: "INT", syscall.SIGTERM: "TERM", syscall.SIGHUP: "HUP"}[sig]
+			}
+		}()
+		s.signals = names
+	} else {
+		signal.Ignore(os.Interrupt)
+		defer signal.Reset(os.Interrupt)
+	}
+	s.conn.Logf("mount=%s cwd=%s extra=%q pipe=%v", s.remote, s.cwd, s.extra, s.pipe)
 	// A server update may be replacing the container right now (it found no
 	// session running): start the session on the new one.
 	var giveUp time.Time
@@ -439,18 +515,27 @@ func (s *session) reprobe(until time.Time) error {
 // attempt is one try at starting and running the session (see start).
 func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 	connect func(first bool) (io.ReadWriteCloser, error)) (int, error) {
-	return live.Run(live.ClientConfig{
-		Token:    token,
-		Connect:  connect,
-		Files:    func(rw io.ReadWriteCloser) error { return fsserver.Serve(rw, s.remote) },
-		Commands: ag.Serve,
-		Stdin:    os.Stdin,
-		Stdout:   os.Stdout,
-		Stderr:   os.Stderr,
-		Terminal: live.StdTerminal(),
-		Env:      live.LocalEnv(),
-		Hangup:   s.hangup,
-		Logf:     logger.Printf,
+	var term live.Terminal
+	if !s.pipe {
+		term = live.StdTerminal()
+	}
+	code, err := live.Run(live.ClientConfig{
+		Token:      token,
+		Connect:    connect,
+		Files:      func(rw io.ReadWriteCloser) error { return fsserver.Serve(rw, s.remote) },
+		Extra:      s.extra,
+		ExtraFiles: func(dir string, rw io.ReadWriteCloser) error { return fsserver.Serve(rw, dir) },
+		Commands:   ag.Serve,
+		Stdin:      os.Stdin,
+		Stdout:     os.Stdout,
+		Stderr:     os.Stderr,
+		Terminal:   term,
+		Pipe:       s.pipe,
+		NoStdin:    s.pipe && stdinTerminal(),
+		Signals:    s.signals,
+		Env:        live.PassEnv(os.Environ(), s.cfg.ClaudeEnv, s.cfg.ForwardAuth && s.cfg.RCB == nil),
+		Hangup:     s.hangup,
+		Logf:       logger.Printf,
 		Reconnecting: func(reason error) {
 			// Nothing heard: the shared ssh connection most likely went
 			// down with the session's (or is stalled with it), and new
@@ -467,6 +552,94 @@ func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 			}
 		},
 	})
+	s.ended = err == nil
+	return code, err
+}
+
+// stdinTerminal: this process's stdin is a terminal (with pipes, Claude
+// Code then gets /dev/null: it would wait for the end of its stdin).
+func stdinTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+
+// writeFiles is the launch script's part that writes the files the
+// arguments name into RUN (rewriteArgs).
+func writeFiles(files []argFile) string {
+	var b strings.Builder
+	for _, f := range files {
+		fmt.Fprintf(&b, "printf %%s %s | base64 -d > \"$RUN\"/%s\n", remote.Quote(base64.StdEncoding.EncodeToString(f.Content)), remote.Quote(f.Name))
+	}
+	return b.String()
+}
+
+// within reports whether p is dir or inside it (sep: the path separator).
+func within(p, dir, sep string) bool {
+	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, sep)+sep)
+}
+
+// coveredOnServer are the server's directories a mount must not cover (be
+// or contain): the system's, and below, the container's home, rcc's cache
+// and claude's own.
+var coveredOnServer = []string{"/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run", "/sbin", "/sys", "/tmp", "/usr", "/var"}
+
+// mountable says why dir (server form) cannot be mounted at the same path
+// on the server, or nil.
+func (s *session) mountable(dir string) error {
+	keep := append([]string{s.facts["home"], s.cacheDir(), path.Dir(s.facts["claude"])}, coveredOnServer...)
+	for _, k := range keep {
+		if k != "" && k != "." && within(k, dir, "/") {
+			return fmt.Errorf("%s cannot be mounted on the server: it would cover the server's %s", dir, k)
+		}
+	}
+	for _, k := range []string{"/proc", "/sys", "/dev", "/run"} {
+		if within(dir, k, "/") {
+			return fmt.Errorf("%s cannot be mounted on the server", dir)
+		}
+	}
+	return nil
+}
+
+// mounts settles what is mounted: the project directory and the
+// directories the arguments name (dirs, here), none inside another. One
+// that contains the project directory takes its place.
+func (s *session) mounts(dirs []string) error {
+	if err := s.mountable(s.remote); err != nil {
+		return err
+	}
+	all := []string{s.remote}
+	for _, d := range dirs {
+		r := pathmap.ToRemote(runtime.GOOS, d)
+		if err := s.mountable(r); err != nil {
+			fmt.Fprintf(os.Stderr, "rcc: %v; Claude Code sees the server's\n", err)
+			continue
+		}
+		all = append(all, r)
+	}
+	slices.SortFunc(all, func(a, b string) int { return len(a) - len(b) })
+	var keep []string
+	for _, d := range all {
+		inside := false
+		for _, k := range keep {
+			if within(d, k, "/") {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			keep = append(keep, d)
+		}
+	}
+	s.extra = nil
+	for _, k := range keep {
+		if within(s.remote, k, "/") && within(s.cwd, k, "/") && k != s.remote {
+			s.conn.Logf("project directory %s is inside %s: mounting that", s.remote, k)
+			s.remote, s.local = k, pathmap.ToLocal(runtime.GOOS, k)
+		}
+	}
+	for _, k := range keep {
+		if k != s.remote && !within(s.remote, k, "/") {
+			s.extra = append(s.extra, k)
+		}
+	}
+	return nil
 }
 
 func openLog(logf func(string, ...any)) *os.File {
