@@ -4,6 +4,24 @@
 
 0.6.0 及更早的条目是 2026-11-25 根据 git 标签和提交说明补写的；那时的命令名是旧名字，按原样写出。
 
+## 未发布
+
+### 新增
+
+无
+
+### 变更
+
+- `account login --rcb` 又能在 remote-claude-browser 里自动打开登录页了。Claude Code 2.1.352 起默认打印不带 state 的短登录链接，remote-cc 认不出，提示「could not find the sign-in link」，只能手动打开链接、粘贴授权码。现在登录时让 Claude Code 打印完整链接（`CLAUDE_CODE_FULL_SIGN_IN_LINK=1`），并直接读取它给链接加的终端超链接（OSC 8）里的地址，所以链接下一行紧跟着「Paste code here」时，也不会被当成链接折行的一部分接上。如果仍然只看到短链接，提示会说明原因。
+
+### 移除
+
+无
+
+### 升级步骤
+
+更新电脑上的 remote-cc 客户端即可，服务器和 remote-claude-browser 不用改。
+
 ## 0.9.0（2026-12-16）
 
 ### 新增

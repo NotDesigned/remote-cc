@@ -33,7 +33,9 @@ func (s *session) rcbLogin(script string) (int, error) {
 		cols, rows = w, h
 	}
 	// stdin is a pipe (so the code can be typed in), hence -t twice for a pty.
-	c := s.conn.Script(true, []string{"-t"}, remote.Vars("TTY_COLS", fmt.Sprint(cols), "TTY_ROWS", fmt.Sprint(rows))+script)
+	// Claude Code 2.1.352 and later print a short sign-in link without the state that
+	// remote-claude-browser needs to recognise the callback; ask for the full one.
+	c := s.conn.Script(true, []string{"-t"}, "export CLAUDE_CODE_FULL_SIGN_IN_LINK=1\n"+remote.Vars("TTY_COLS", fmt.Sprint(cols), "TTY_ROWS", fmt.Sprint(rows))+script)
 	in, err := c.StdinPipe()
 	if err != nil {
 		return 1, err
@@ -80,7 +82,11 @@ func (s *session) rcbLogin(script string) (int, error) {
 				io.WriteString(in, code+"\r")
 			}
 		}()
-	}, missed: func() {
+	}, missed: func(short bool) {
+		if short {
+			say("Claude Code printed a short sign-in link, which remote-claude-browser cannot follow; open it yourself and paste the code here")
+			return
+		}
 		say("could not find the sign-in link in Claude Code's output; open it yourself and paste the code here")
 	}}
 	c.Stdout = io.MultiWriter(os.Stdout, watch)
@@ -168,21 +174,26 @@ var (
 	// Current Claude Code signs in at claude.com/cai/oauth/authorize; allow
 	// such path prefixes on all the hosts it has used.
 	signInLink = regexp.MustCompile(`^https://(claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)(/[A-Za-z0-9._~-]+)*/oauth/authorize\?`)
+	// The target of an OSC 8 hyperlink.
+	osc8 = regexp.MustCompile(`\x1b\]8;[^;\x07\x1b]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)`)
 	// An escape sequence cut off at the end of the output so far.
 	partialEsc = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$`)
 	// Claude Code's prompt for the code, shown after the link.
 	codePrompt = regexp.MustCompile(`(?i)paste\s+(the\s+)?code`)
+	// The short link newer Claude Code prints unless asked for the full one.
+	shortLink = regexp.MustCompile(`https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~-]+)*/oauth/authorize\?z-`)
 )
 
 // linkWatch finds Claude Code's sign-in link in its terminal output, also
 // when the terminal wrapped it over several lines. missed is called instead
-// when Claude asks for the code without a link found.
+// when Claude asks for the code without a link found; short tells whether it
+// printed a short link instead.
 type linkWatch struct {
 	mu     sync.Mutex
 	buf    strings.Builder
 	done   bool
 	found  func(string)
-	missed func()
+	missed func(short bool)
 }
 
 func (w *linkWatch) Write(b []byte) (int, error) {
@@ -200,16 +211,32 @@ func (w *linkWatch) Write(b []byte) (int, error) {
 		return len(b), nil // its rest would end a link early
 	}
 	text := ansi.ReplaceAllString(w.buf.String(), "")
-	if url, ok := extractLink(text); ok {
+	url, ok := hyperlinkTarget(w.buf.String())
+	if !ok {
+		url, ok = extractLink(text)
+	}
+	if ok {
 		w.done = true
 		w.found(url)
 	} else if codePrompt.MatchString(text) {
 		w.done = true
 		if w.missed != nil {
-			w.missed()
+			w.missed(shortLink.MatchString(text))
 		}
 	}
 	return len(b), nil
+}
+
+// hyperlinkTarget returns the sign-in link of an OSC 8 terminal hyperlink, which
+// current Claude Code puts around the link it prints: its exact address, where the
+// visible text may run into the next line.
+func hyperlinkTarget(out string) (string, bool) {
+	for _, m := range osc8.FindAllStringSubmatch(out, -1) {
+		if signInLink.MatchString(m[1]) && strings.Contains(m[1], "state=") {
+			return m[1], true
+		}
+	}
+	return "", false
 }
 
 // extractLink returns the first complete sign-in link in terminal output

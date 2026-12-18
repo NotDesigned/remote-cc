@@ -54,7 +54,7 @@ func TestLinkWatch(t *testing.T) {
 	const link = "https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c&state=st4te"
 	var found string
 	var missed bool
-	w := &linkWatch{found: func(u string) { found = u }, missed: func() { missed = true }}
+	w := &linkWatch{found: func(u string) { found = u }, missed: func(bool) { missed = true }}
 	// Arrives in pieces, cut in the middle of an escape sequence.
 	out := "\x1b[2KBrowser didn't open? Use the url below to sign in:\r\n\r\n\x1b[36m" + link + "\x1b[39m\r\n\r\n Paste code here if prompted > "
 	for i := 0; i < len(out); i += 7 {
@@ -77,10 +77,29 @@ func TestLinkWatch(t *testing.T) {
 
 	// A sign-in prompt with no link we know: tell the user to paste by hand.
 	found, missed = "", false
-	w = &linkWatch{found: func(u string) { found = u }, missed: func() { missed = true }}
+	w = &linkWatch{found: func(u string) { found = u }, missed: func(bool) { missed = true }}
 	w.Write([]byte("Use the url below to sign in:\r\n\r\nhttps://login.example/authorize?state=x\r\n\r\nPaste code here if prompted > "))
 	if found != "" || !missed {
 		t.Fatalf("unknown link: found %q missed %v", found, missed)
+	}
+
+	// Claude Code 2.1.352's short link (printed without CLAUDE_CODE_FULL_SIGN_IN_LINK).
+	var short bool
+	found = ""
+	w = &linkWatch{found: func(u string) { found = u }, missed: func(s bool) { short = s }}
+	const z = "https://claude.ai/oauth/authorize?z-0P3V8-_YLSNGaZXmmofFZ8QF03ZMW5FQPYkhUYLfWfM"
+	w.Write([]byte("If the browser didn't open, visit:\r\n\x1b]8;;" + z + "\x07\x1b[94m" + z + "\x1b[39m\x1b]8;;\x07\r\nPaste code here if prompted > "))
+	if found != "" || !short {
+		t.Fatalf("short link: found %q short %v", found, short)
+	}
+
+	// Claude Code 2.1.352 with the full link: on its own line, inside an OSC 8 hyperlink.
+	const full = "https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&code_challenge=abc&code_challenge_method=S256&state=st4te"
+	found = ""
+	w = &linkWatch{found: func(u string) { found = u }, missed: func(bool) { t.Error("full link missed") }}
+	w.Write([]byte("Opening browser to sign in\u2026\r\nIf the browser didn't open, visit:\r\n\x1b]8;;" + full + "\x07\x1b[94m" + full + "\x1b[39m\x1b]8;;\x07\r\nPaste code here if prompted > "))
+	if found != full {
+		t.Fatalf("full link in OSC 8: found %q", found)
 	}
 }
 
