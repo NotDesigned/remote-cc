@@ -236,8 +236,8 @@ func TestOneReader(t *testing.T) {
 			if d.path == "docs/usage.md" && regexp.MustCompile(`\bdocker\b|compose|\.env\b`).MatchString(l) {
 				t.Errorf("%s:%d: Docker, compose files and .env are the deployer's: %s", d.path, i+1, l)
 			}
-			if d.path != "docs/architecture.md" && d.path != "README.md" && strings.Contains(l, "](") && strings.Contains(l, "records/") {
-				t.Errorf("%s:%d: only README's table and docs/architecture.md link to records", d.path, i+1)
+			if d.path != "README.md" && strings.Contains(l, "](") && strings.Contains(l, "records/") {
+				t.Errorf("%s:%d: only README's table links to records", d.path, i+1)
 			}
 			for _, h := range regexp.MustCompile(`[\w.-]*example\.(?:com|org|net)`).FindAllString(l, -1) {
 				if h != "browser.example.com" {

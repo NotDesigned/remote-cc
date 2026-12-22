@@ -55,7 +55,7 @@ Claude Code 本身跑在容器里，但它的命令和项目文件在你的电�
 | Read、Edit、Write 等文件工具，项目目录内 | 电脑上的文件（经挂载） |
 | 文件工具，项目目录外 | 容器里的文件 |
 
-- 要改 Claude 的全局规则、skills 或设置，改容器里账号的配置目录，不要改电脑上的 `~/.claude`。用命名账号或这台电脑自己的账号时，会话的挂载命名空间把这个目录挂到容器的 `~/.claude` 上，所以在会话里写进 `~/.claude` 的内容就是 Claude Code 读取的内容；容器里真正的 `~/.claude` 原样保留，只在这个会话里被遮住，共用的设置照常可用（见下文「Claude 账号」）。`~/.claude` 本身是符号链接、不是目录，或者 claude 装在 `~/.claude` 里时，不做这一步。
+- 要改 Claude 的全局规则、skills 或设置，改容器里账号的配置目录，不要改电脑上的 `~/.claude`。会话里容器的 `~/.claude` 就是这个目录，所以也可以让 Claude 直接写进 `~/.claude`；少数情况例外，见 [docs/architecture.md](architecture.md#claude-账号和历史档案)。
 - hooks 和 statusLine 的命令在电脑上执行，命令里写的脚本路径必须是电脑上的路径（例如放在项目目录里，用 `$CLAUDE_PROJECT_DIR/.claude/hooks/x.sh`），不能是容器里的路径；命令里的 `$CLAUDE_CONFIG_DIR` 在电脑上也是容器的路径，用不了。
 - `remote-cc doctor <服务器>-cc [项目目录]` 显示上面这些在你的账号下的实际位置，并检查账号的 `settings.json` 和项目的 `.claude/settings.json`、`.claude/settings.local.json`：statusLine 或 hooks 的命令写了容器里的路径（例如 `/root/…`、账号配置目录下的脚本），而电脑上没有这个文件时给出警告。电脑上存在的路径不报。
 
@@ -106,7 +106,7 @@ remote-cc account logout <服务器>-cc
 ```
 
 - `--account default` 使用容器里共用的 `~/.claude`。
-- 每个 Claude 账号在容器里有自己的目录 `~/.local/share/rcc/accounts/<账号>`，里面是凭据、组织策略和对话历史。`settings.json`、`CLAUDE.md`、`keybindings.json`、`skills`、`agents`、`commands`、`plugins`、`output-styles` 链接到 `~/.claude` 里的同名项，几个账号共用（来自 `internal/scripts/lib/account.sh`）；链接经过 `~/.local/share/rcc/shared/claude`（指向 `~/.claude` 的链接），这样会话把 `~/.claude` 换成账号目录时也不会指回自己。把某个链接换成真实文件，这个账号就单独使用这一项。用户级的 MCP 服务器不共用，每个账号要单独添加。
+- 每个 Claude 账号在容器里有自己的目录 `~/.local/share/rcc/accounts/<账号>`，里面是凭据、组织策略和对话历史。`settings.json`、`CLAUDE.md`、`keybindings.json`、`skills`、`agents`、`commands`、`plugins`、`output-styles` 链接到 `~/.claude` 里的同名项，几个账号共用（来自 `internal/scripts/lib/account.sh`）。把某个链接换成真实文件，这个账号就单独使用这一项。用户级的 MCP 服务器不共用，每个账号要单独添加。
 - 账号分开是为了不混用，不是安全边界：能进这个容器的人都是容器里的 root。不信任的人请部署者给他单独建一个服务器用户。
 
 ## 历史档案
