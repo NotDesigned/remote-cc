@@ -109,10 +109,11 @@ func (s *session) rcbLogin(script string) (int, error) {
 		case <-ended:
 		}
 	}()
+	stdin := s.input()
 	go func() {
 		buf := make([]byte, 4096)
 		for {
-			n, err := os.Stdin.Read(buf)
+			n, err := stdin.Read(buf)
 			if n > 0 {
 				if linkSeen.Load() && typedText(buf[:n]) {
 					typed.Store(true)

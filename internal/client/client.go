@@ -117,6 +117,8 @@ type session struct {
 	prof          string // history profile dir, "" = none
 	run           string // per-session dir on the server (under cacheDir)
 
+	stdin    io.Reader          // rcc's own, read through input
+	rerun    *rerunInput        // --rcb: what input keeps of it
 	hangup   chan struct{}      // closed on SIGTERM/SIGHUP: end Claude Code
 	signals  <-chan string      // pipe mode: signals for Claude Code
 	prefetch <-chan grantResult // --rcb: the first grant, fetched during the probe
@@ -132,7 +134,7 @@ func newSession(cfg Config, hold bool) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &session{cfg: cfg, conn: conn, id: remote.RandHex(6)}
+	s := &session{cfg: cfg, conn: conn, id: remote.RandHex(6), stdin: os.Stdin}
 	var f map[string]string
 	if hold {
 		f, s.held, err = conn.FactsHeld(scripts.Get("client/probe.sh"))
@@ -460,9 +462,6 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 			}
 		}()
 		s.signals = names
-	} else {
-		signal.Ignore(os.Interrupt)
-		defer signal.Reset(os.Interrupt)
 	}
 	s.conn.Logf("mount=%s cwd=%s extra=%q pipe=%v", s.remote, s.cwd, s.extra, s.pipe)
 	// A server update may be replacing the container right now (it found no
@@ -503,10 +502,17 @@ func updating(stderr string) bool { return strings.Contains(stderr, updatingMark
 var replaceWait = 3 * time.Minute
 
 // reprobe waits until the server (the user's container) answers the probe
-// again, then uses that connection and its facts.
+// again, then uses that connection and its facts. A signal ends the wait
+// (Ctrl-C in a terminal ends rcc itself: no session holds it now).
 func (s *session) reprobe(until time.Time) error {
 	for {
-		time.Sleep(2 * time.Second)
+		select {
+		case <-s.hangup:
+			return errStopped
+		case <-s.signals:
+			return errStopped
+		case <-time.After(2 * time.Second):
+		}
 		conn, err := remote.Open(s.cfg.Target)
 		if err == nil {
 			c := conn.Script(false, []string{"-o", "ConnectTimeout=10"}, scripts.Get("client/probe.sh"))
@@ -527,12 +533,17 @@ func (s *session) reprobe(until time.Time) error {
 	}
 }
 
+var errStopped = errors.New("stopped while waiting for your container")
+
 // attempt is one try at starting and running the session (see start).
 func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 	connect func(first bool) (io.ReadWriteCloser, error)) (int, error) {
 	var term live.Terminal
 	if !s.pipe {
 		term = live.StdTerminal()
+		// Ctrl-C is Claude Code's (raw mode carries it there).
+		signal.Ignore(os.Interrupt)
+		defer signal.Reset(os.Interrupt)
 	}
 	env := live.PassEnv(os.Environ(), s.cfg.ClaudeEnv, s.cfg.ForwardAuth && s.cfg.RCB == nil)
 	var ports []int
@@ -548,7 +559,7 @@ func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 		Extra:      s.extra,
 		ExtraFiles: func(dir string, rw io.ReadWriteCloser) error { return fsserver.Serve(rw, dir) },
 		Commands:   ag.Serve,
-		Stdin:      os.Stdin,
+		Stdin:      s.input(),
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
 		Terminal:   term,

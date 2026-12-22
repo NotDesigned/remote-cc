@@ -3,7 +3,9 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"sync"
 
 	"remote-cc/internal/netexec"
 	"remote-cc/internal/rcb"
@@ -84,7 +86,66 @@ func (s *session) rcbRun(fn func(grant string) (int, error)) (int, error) {
 		if exit.IP == p.Exit.IP {
 			return code, fmt.Errorf("remote-claude-browser still sees exit %s for node %s; the egress host reaches the node differently", exit.IP, p.Node.Name)
 		}
-		fmt.Fprintf(os.Stderr, "rcc: the profile's exit is now %s (%s); starting again\n", exit.IP, exit.TimeZone)
 		p.Exit = &exit
+		if s.rerun != nil && s.rerun.over {
+			return code, errInputGone
+		}
+		fmt.Fprintf(os.Stderr, "rcc: the profile's exit is now %s (%s); starting again\n", exit.IP, exit.TimeZone)
 	}
+}
+
+// input is rcc's stdin for one attempt at running claude.
+func (s *session) input() io.Reader {
+	if s.cfg.RCB == nil {
+		return s.stdin
+	}
+	if s.rerun == nil {
+		s.rerun = &rerunInput{r: s.stdin}
+	}
+	return &rerunReader{in: s.rerun}
+}
+
+// rerunInput is the stdin of a run that rcbRun may start again: every
+// attempt reads it from the start, also what an earlier one had read, and an
+// earlier attempt's reader that is still waiting takes nothing away.
+type rerunInput struct {
+	mu   sync.Mutex
+	r    io.Reader
+	b    []byte // read so far
+	err  error  // how r ended
+	over bool   // more than rerunKeep was read: b is gone
+}
+
+// rerunKeep is how much is kept. The exit is checked before claude starts,
+// so an attempt that is repeated has read little.
+const rerunKeep = 4 << 20
+
+var errInputGone = errors.New("the profile's exit changed, and too much input was read to start again; run the command again")
+
+type rerunReader struct {
+	in  *rerunInput
+	off int
+}
+
+func (r *rerunReader) Read(p []byte) (int, error) {
+	in := r.in
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.over {
+		return in.r.Read(p)
+	}
+	if r.off == len(in.b) && in.err == nil {
+		var n int
+		n, in.err = in.r.Read(p)
+		in.b = append(in.b, p[:n]...)
+	}
+	n := copy(p, in.b[r.off:])
+	r.off += n
+	if len(in.b) > rerunKeep {
+		in.over, in.b = true, nil
+	}
+	if n == 0 {
+		return 0, in.err
+	}
+	return n, nil
 }
