@@ -41,6 +41,8 @@ type Options struct {
 	Run          Runner        // default: exec
 	Spawn        Spawner       // starts Mihomo in a namespace; default: ip netns exec
 	HTTP         *http.Client
+
+	scanEvery time.Duration // how often users' sockets are checked; tests change it
 }
 
 // netnsDir holds the named namespaces ("ip netns").
@@ -88,6 +90,9 @@ func New(o Options) *Daemon {
 	if o.RefreshEvery == 0 {
 		o.RefreshEvery = DefaultRefresh
 	}
+	if o.scanEvery == 0 {
+		o.scanEvery = 5 * time.Second
+	}
 	if o.MaxRuntimes <= 0 {
 		o.MaxRuntimes = DefaultMaxRuntimes
 	}
@@ -116,20 +121,29 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return errors.New("no remote-claude-browser configured (RCC_EGRESS_RCB_URL)")
 	}
 	d.cleanLeftovers()
-	refresh := time.NewTicker(d.o.RefreshEvery)
-	defer refresh.Stop()
-	scan := time.NewTicker(5 * time.Second)
-	defer scan.Stop()
+	// Apart from the scans: remote-claude-browser may be slow to answer.
+	refreshed := make(chan struct{})
+	go func() {
+		defer close(refreshed)
+		every(ctx, d.o.RefreshEvery, func() { d.Refresh(ctx) })
+	}()
 	d.ScanUsers()
+	every(ctx, d.o.scanEvery, d.ScanUsers)
+	d.shutdown()
+	<-refreshed
+	return nil
+}
+
+// every calls f once per interval until ctx ends.
+func every(ctx context.Context, interval time.Duration, f func()) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			d.shutdown()
-			return nil
-		case <-refresh.C:
-			d.Refresh(ctx)
-		case <-scan.C:
-			d.ScanUsers()
+			return
+		case <-t.C:
+			f()
 		}
 	}
 }
