@@ -32,20 +32,20 @@ func (stdTerminal) MakeRaw() (func(), error) {
 	}, nil
 }
 
-// Resized polls: Windows has no SIGWINCH.
-func (t stdTerminal) Resized() <-chan struct{} {
-	out := make(chan struct{}, 1)
-	go func() {
-		last, _ := t.Size()
-		for range time.Tick(300 * time.Millisecond) {
+// WatchSize polls: Windows has no SIGWINCH.
+func (t stdTerminal) WatchSize(stop <-chan struct{}, changed func(Size)) {
+	last, _ := t.Size()
+	tick := time.NewTicker(300 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
 			if s, ok := t.Size(); ok && s != last {
 				last = s
-				select {
-				case out <- struct{}{}:
-				default:
-				}
+				changed(s)
 			}
 		}
-	}()
-	return out
+	}
 }

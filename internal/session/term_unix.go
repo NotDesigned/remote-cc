@@ -18,17 +18,18 @@ func (stdTerminal) MakeRaw() (func(), error) {
 	return func() { term.Restore(int(os.Stdin.Fd()), st) }, nil
 }
 
-func (stdTerminal) Resized() <-chan struct{} {
+func (t stdTerminal) WatchSize(stop <-chan struct{}, changed func(Size)) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGWINCH)
-	out := make(chan struct{}, 1)
-	go func() {
-		for range sig {
-			select {
-			case out <- struct{}{}:
-			default:
+	defer signal.Stop(sig)
+	for {
+		select {
+		case <-stop:
+			return
+		case <-sig:
+			if s, ok := t.Size(); ok {
+				changed(s)
 			}
 		}
-	}()
-	return out
+	}
 }

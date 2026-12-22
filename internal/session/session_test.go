@@ -370,11 +370,11 @@ func TestRefusedHello(t *testing.T) {
 
 type fakeTerm struct{ size Size }
 
-func (f fakeTerm) MakeRaw() (func(), error) { return func() {}, nil }
-func (f fakeTerm) Size() (Size, bool)       { return f.size, true }
-func (f fakeTerm) Resized() <-chan struct{} { return nil }
-func (h *harness) outputSince(n int) string { return h.out.String()[n:] }
-func (h *harness) outputLen() int           { return len(h.out.String()) }
+func (f fakeTerm) MakeRaw() (func(), error)              { return func() {}, nil }
+func (f fakeTerm) Size() (Size, bool)                    { return f.size, true }
+func (f fakeTerm) WatchSize(<-chan struct{}, func(Size)) {}
+func (h *harness) outputSince(n int) string              { return h.out.String()[n:] }
+func (h *harness) outputLen() int                        { return len(h.out.String()) }
 func (h *harness) connectUnless(down *atomic.Bool) func(bool) (io.ReadWriteCloser, error) {
 	return func(first bool) (io.ReadWriteCloser, error) {
 		if down.Load() {
