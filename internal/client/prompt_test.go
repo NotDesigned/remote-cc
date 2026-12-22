@@ -68,6 +68,7 @@ func TestSystemPromptMentionsEssentials(t *testing.T) {
 		"in this session ~/.claude on the server is the same directory",
 		"computer's own /Users/me/.claude is not read",
 		"must be a path on that computer",
+		`"base directory") are on the server too: open them with Read`,
 	} {
 		if !strings.Contains(p, w) {
 			t.Errorf("prompt lacks %q:\n%s", w, p)
@@ -76,8 +77,8 @@ func TestSystemPromptMentionsEssentials(t *testing.T) {
 	if strings.Contains(p, "Git Bash") {
 		t.Error("Git Bash on macOS")
 	}
-	if n := strings.Count(p, "\n- "); n != 4 {
-		t.Errorf("%d bullets, want 4 (short):\n%s", n, p)
+	if n := strings.Count(p, "\n- "); n != 5 {
+		t.Errorf("%d bullets, want 5 (short):\n%s", n, p)
 	}
 }
 

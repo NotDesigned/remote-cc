@@ -385,7 +385,8 @@ func (d *daemon) files(st *yamux.Stream) {
 	}
 	opts := fmt.Sprintf("%s,uid=%d,gid=%d", sshfsOptions, os.Getuid(), os.Getgid())
 	cmd := exec.Command("unshare", "-m", "--propagation", "private", "sh", "-c", mountScript, "sh",
-		d.cfg.Root, opts, d.cfg.Prof, d.cfg.Cfg, d.cfg.HomeCfg, d.cfg.DefCfg, d.cfg.Shared, filepath.Join(d.cfg.Run, "ide"))
+		d.cfg.Root, opts, d.cfg.Prof, d.cfg.Cfg, d.cfg.HomeCfg, d.cfg.DefCfg, d.cfg.Shared, filepath.Join(d.cfg.Run, "ide"),
+		filepath.Join(d.cfg.Run, "notes.md"), "/etc/claude-code")
 	var errBuf limitedBuffer
 	cmd.Stderr = io.MultiWriter(&errBuf, d.cfg.Log.Writer())
 	inR, inW, err1 := os.Pipe()

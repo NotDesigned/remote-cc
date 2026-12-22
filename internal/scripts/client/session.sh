@@ -59,6 +59,7 @@ first="$R"
 while [ ! -e "$(dirname "$first")" ]; do first=$(dirname "$first"); done
 [ -e "$R" ] || printf '%s\n' "$first" > "$RUN/created"
 printf %s "$LAUNCH_B64" | base64 -d > "$RUN/launch.sh"
+printf %s "${NOTES_B64:-}" | base64 -d > "$RUN/notes.md"   # for mount.sh
 
 R="$R" PROF="$PROF" CFG="$CFG" HOMECFG="${HOMECFG:-}" DEFCFG="${DEFCFG:-}" SHARED="$(shared_dir)" EXTRA="${EXTRA:-}" \
   "$shim" __rcc-daemon "$RUN" 9>&-

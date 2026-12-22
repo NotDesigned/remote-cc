@@ -7,9 +7,11 @@
 #   $5 ~/.claude to cover with $4 ("" = leave it; client.shadowHome)
 #   $6 the default config dir (DEFCFG)   $7 lib/account.sh's shared_dir
 #   $8 the session's own ide directory ("" = none)
+#   $9 the session's notes for Claude (a file; missing or empty = none)
+#   $10 the directory of Claude Code's managed CLAUDE.md and settings
 # Binds the history profile over $4's projects/ and history.jsonl, and $8
 # over $4/ide (the editors' lock files rcc forwards: this session's only),
-# shows $4 at $5, then becomes sshfs on stdio, mounting $1.
+# shows $4 at $5 and $9 in $10's CLAUDE.md, then becomes sshfs on stdio, mounting $1.
 set -e
 mkdir -p "$1"
 if [ -n "$3" ]; then
@@ -57,4 +59,17 @@ shadow_home() {
   mount --rbind "$cfg" "$home" || echo "rcc: could not cover $home with $cfg" >&2
 }
 if [ -n "$5" ]; then shadow_home "$5" "$4" "$6" "$7"; fi
+# show_notes: every Claude Code started in this namespace reads the managed
+# CLAUDE.md, also one whose arguments rcc does not see (remote-control starts
+# its sessions itself). Best effort, after what the deployer put there.
+show_notes() {
+  notes=$1 managed=$2 copy=$1.managed
+  [ -s "$notes" ] || return 0
+  rm -rf "$copy"
+  { mkdir -p "$managed" "$copy" && cp -a "$managed/." "$copy/" &&
+      { [ ! -s "$copy/CLAUDE.md" ] || printf '\n\n' >> "$copy/CLAUDE.md"; } &&
+      cat "$notes" >> "$copy/CLAUDE.md" && mount --bind "$copy" "$managed"
+  } || echo "rcc: could not add the session's notes to $managed/CLAUDE.md" >&2
+}
+show_notes "$9" "${10}"
 exec sshfs -f -o "$2" ":$1" "$1"

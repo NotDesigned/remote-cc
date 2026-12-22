@@ -88,7 +88,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 **进程清理**：会话结束时，电脑上由 remote-cc 启动的所有进程都要结束，即使 remote-cc 被 `kill -9`。Windows 上 remote-cc 启动时把自己放进一个带 `KILL_ON_JOB_CLOSE` 的 Job，之后启动的进程都继承它；Unix 上 remote-cc 派生一个看门狗进程，经一条只有 remote-cc 持有写端的管道登记每个进程组，管道一关闭就先 TERM、1 秒后 KILL，再删除临时目录。命令进程与用户的终端隔离（Unix 上 `setsid`，Windows 上 `CREATE_NO_WINDOW`）。
 
-**告诉 Claude 工具在哪里执行**：Claude 系统提示词里的环境信息描述的是容器。remote-cc 用 `--append-system-prompt` 追加一段固定的说明（`internal/client/prompt.go`）：Bash、hooks、statusLine、`!` 命令和 stdio MCP 服务器在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，用户级配置在容器里的哪个目录（电脑上的 `~/.claude` 不读取），hooks 和 statusLine 的脚本路径必须是电脑上的路径，以及 Windows 上 Git Bash 的路径写法。同一台电脑、同一个项目、同一个账号的文本不变，不破坏提示缓存。Claude Code 只认最后一个 `--append-system-prompt`，所以用户自己传的会合并进同一个参数；用户传了 `--append-system-prompt-file` 或者第一个参数是 claude 的子命令时不追加。`--no-prompt`、`RCC_PROMPT=0` 关闭。
+**告诉 Claude 工具在哪里执行**：Claude 系统提示词里的环境信息描述的是容器。remote-cc 用 `--append-system-prompt` 追加一段固定的说明（`internal/client/prompt.go`）：Bash、hooks、statusLine、`!` 命令和 stdio MCP 服务器在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，用户级配置在容器里的哪个目录（电脑上的 `~/.claude` 不读取），hooks 和 statusLine 的脚本路径必须是电脑上的路径，以及 Windows 上 Git Bash 的路径写法。同一台电脑、同一个项目、同一个账号的文本不变，不破坏提示缓存。Claude Code 只认最后一个 `--append-system-prompt`，所以用户自己传的会合并进同一个参数；第一个参数是 claude 的子命令时加不进参数，例如 `remote-control` 自己启动各个会话；这时挂载脚本把同一段说明接在 `/etc/claude-code/CLAUDE.md` 后面，只在这个会话的挂载命名空间里可见，其中启动的每个 Claude Code 都会读它。`--no-prompt`、`RCC_PROMPT=0` 关闭。
 
 ## 文件通道
 
