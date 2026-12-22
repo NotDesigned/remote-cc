@@ -4,12 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
 // serverPaths finds what a command names in the config directory on the
 // server, in the ways a shell command can write it, and nothing else.
 func TestServerPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the shim runs on the server, which is Linux")
+	}
 	home := t.TempDir()
 	cfg := filepath.Join(home, ".local/share/rcc/accounts/a")
 	for _, f := range []string{cfg + "/skills/s/SKILL.md", cfg + "/skills/s/run.sh", home + "/.claude/skills/s/SKILL.md", home + "/other"} {
