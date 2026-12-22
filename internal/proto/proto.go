@@ -68,7 +68,7 @@ type Start struct {
 // RmGuard is a script that Claude Code puts before rm on PATH.
 type RmGuard struct {
 	ID     string `json:"id"`               // a hash, in hex
-	Script string `json:"script,omitempty"` // until Exit.HasRmGuard: then the agent keeps it
+	Script string `json:"script,omitempty"` // until Exit.RmGuardSettled
 	Home   string `json:"home"`             // B's home, which the script names
 }
 
@@ -86,8 +86,8 @@ type Exit struct {
 	Signal  string   `json:"signal,omitempty"`
 	Cwd     string   `json:"cwd,omitempty"`
 	Missing []string `json:"missing,omitempty"` // of Start.ServerPaths
-	// HasRmGuard: the agent keeps Start.RmGuard's script.
-	HasRmGuard bool `json:"hasRmGuard,omitempty"`
+	// RmGuardSettled: the agent keeps Start.RmGuard's script, or never uses it.
+	RmGuardSettled bool `json:"rmGuardSettled,omitempty"`
 }
 
 type Frame struct {

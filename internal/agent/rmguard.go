@@ -17,21 +17,25 @@ var (
 
 // rmGuard puts Claude Code's rm check (see shim/rmguard.go) in the agent's
 // private directory and returns the directory it is in, "" if there is none.
+// settled: the script need not be sent again.
 // The script has paths of B's written into it: its own place, and the home
 // directory it protects, which here is this user's.
-func (a *Agent) rmGuard(g *proto.RmGuard) string {
+func (a *Agent) rmGuard(g *proto.RmGuard) (dir string, settled bool) {
 	// Not tried on Windows, whose paths the script would see in two forms.
-	if g == nil || a.opt.TempDir == "" || !guardIDRe.MatchString(g.ID) || runtime.GOOS == "windows" {
-		return ""
+	if runtime.GOOS == "windows" {
+		return "", true
+	}
+	if g == nil || a.opt.TempDir == "" || !guardIDRe.MatchString(g.ID) {
+		return "", false
 	}
 	own := filepath.Join(a.opt.TempDir, "rm-guard")
-	dir := filepath.Join(own, g.ID)
+	dir = filepath.Join(own, g.ID)
 	if _, err := os.Stat(filepath.Join(dir, "rm")); err == nil {
-		return dir
+		return dir, true
 	}
 	home, err := os.UserHomeDir()
 	if g.Script == "" || err != nil {
-		return ""
+		return "", false
 	}
 	script := guardOwn.ReplaceAllLiteralString(g.Script, "own="+remote.Quote(own))
 	if g.Home != "" {
@@ -47,12 +51,12 @@ func (a *Agent) rmGuard(g *proto.RmGuard) string {
 		})
 	}
 	if os.MkdirAll(dir, 0o700) != nil {
-		return ""
+		return "", false
 	}
 	// Renamed into place: commands run side by side.
 	f, err := os.CreateTemp(dir, "new-")
 	if err != nil {
-		return ""
+		return "", false
 	}
 	_, err = f.WriteString(script)
 	if cerr := f.Close(); err == nil {
@@ -66,7 +70,7 @@ func (a *Agent) rmGuard(g *proto.RmGuard) string {
 	}
 	if err != nil {
 		os.Remove(f.Name())
-		return ""
+		return "", false
 	}
-	return dir
+	return dir, true
 }

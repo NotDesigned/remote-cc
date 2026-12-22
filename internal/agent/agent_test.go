@@ -170,6 +170,30 @@ func TestBackgroundJobOutlivesCommand(t *testing.T) {
 	}
 }
 
+// A command told to end takes with it a child that ignores that.
+func TestSignalledCommandLeavesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no signals: the whole tree ends")
+	}
+	addr := startAgent(t)
+	local, rdir := remoteDir(t)
+	nc, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	c := proto.NewConn(nc)
+	c.WriteJSON(proto.TStart, proto.Start{Version: proto.Version, Token: "tok", Cwd: rdir,
+		Cmd: `sh -c 'trap "" TERM; echo up > up; sleep 1; sleep 1; echo alive > late' >/dev/null 2>&1 & wait`})
+	if !appears(filepath.Join(local, "up"), 10*time.Second) {
+		t.Fatal("the command did not start")
+	}
+	c.WriteJSON(proto.TSignal, proto.Signal{Name: "TERM"})
+	if appears(filepath.Join(local, "late"), 5*time.Second) {
+		t.Fatal("a child outlived the signalled command")
+	}
+}
+
 // When the shim goes away (Claude Code killed it), its command ends, also
 // one that does not read the input still waiting for it.
 func TestCommandEndsWithShim(t *testing.T) {
@@ -334,6 +358,26 @@ func TestRgJSONPathsOnWindows(t *testing.T) {
 
 // A command that fails says which of the server's paths it names are not on
 // this computer; one that succeeds says nothing.
+// The shim sends Claude Code's rm check until the agent says it needs none.
+func TestRmGuardAnswer(t *testing.T) {
+	a := &Agent{opt: Options{TempDir: t.TempDir()}}
+	g := &proto.RmGuard{ID: "0123456789abcdef", Home: "/root"}
+	if dir, settled := a.rmGuard(g); settled || dir != "" {
+		t.Fatalf("without the script: %q %v", dir, settled)
+	}
+	g.Script = "#!/bin/sh\nown=/x\nleft=/root\n"
+	dir, settled := a.rmGuard(g)
+	if !settled || (dir == "") != (runtime.GOOS == "windows") {
+		t.Fatalf("with the script: %q %v", dir, settled)
+	}
+	// A cleaned temporary directory: asked for again, not forgotten.
+	os.RemoveAll(filepath.Join(a.opt.TempDir, "rm-guard"))
+	g.Script = ""
+	if dir, settled := a.rmGuard(g); runtime.GOOS != "windows" && (settled || dir != "") {
+		t.Fatalf("after the directory was cleaned: %q %v", dir, settled)
+	}
+}
+
 func TestMissingServerPaths(t *testing.T) {
 	addr := startAgent(t)
 	local, rdir := remoteDir(t)

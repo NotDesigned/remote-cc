@@ -18,6 +18,9 @@ func TestSummarizeHidesSecrets(t *testing.T) {
 		"git push https://me:abc123secret@example.com/r.git",
 		"curl -u me:abc123secret https://example.com",
 		"echo ghp_abc123secret | gh auth login --with-token",
+		"curl -d refresh_token=abc123secret -u client:pw https://example.com",
+		"curl -H 'Authorization: Bearer abc123secret' -u me:pw https://example.com",
+		"curl -H 'PRIVATE-TOKEN: abc123secret' https://example.com -u x:y",
 	} {
 		if s := summarize(c); strings.Contains(s, "abc123secret") {
 			t.Errorf("%q -> %q", c, s)

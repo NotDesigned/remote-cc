@@ -193,7 +193,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 		cmd.Env = append(cmd.Env, "RCC_CWD_FILE="+filepath.ToSlash(cwdFile))
 	}
 
-	guard := a.rmGuard(st.RmGuard)
+	guard, guardSettled := a.rmGuard(st.RmGuard)
 	if guard != "" {
 		cmd.Env = append(cmd.Env, "RCC_RM_GUARD="+guard)
 	}
@@ -212,7 +212,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 
 	// Once the command has ended, its process group is whatever it left in
 	// the background: signals and the shim's end are no longer for it.
-	var ended atomic.Bool
+	var ended, signalled atomic.Bool
 	// Pump frames from the shim: stdin, signals, and disconnects.
 	go func() {
 		in := proto.NewInput(stdin)
@@ -234,6 +234,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 			case proto.TSignal:
 				var s proto.Signal
 				if json.Unmarshal(f.Payload, &s) == nil && !ended.Load() {
+					signalled.Store(true)
 					a.logf("signal %s -> pid=%d", s.Name, cmd.Process.Pid)
 					signalGroup(cmd, s.Name)
 				}
@@ -242,6 +243,9 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	}()
 
 	werr := cmd.Wait()
+	if signalled.Load() {
+		signalGroup(cmd, "KILL") // told to end: also what ignored that
+	}
 	ended.Store(true)
 	if flush != nil {
 		flush()
@@ -255,7 +259,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 			ex.Cwd = strings.TrimSpace(string(b))
 		}
 	}
-	ex.HasRmGuard = guard != ""
+	ex.RmGuardSettled = guardSettled
 	if ex.Code != 0 {
 		ex.Missing = missing(st.ServerPaths)
 	}
@@ -299,15 +303,19 @@ func mergeEnv(base []string, over map[string]string) []string {
 
 // secretRe finds what looks like a secret in a command line, so the log keeps
 // only what comes before it: a value after token=, SECRET_KEY=, --password or
-// Bearer; curl -u's password; a key by its well-known prefix.
+// Bearer; a key by its well-known prefix.
 var secretRe = regexp.MustCompile(`(?i)(` +
 	`(?:token|secret|passw(?:or)?d|api[_-]?key|authorization)[\w-]*["']?\s*[=:]\s*["']?(?:bearer\s+)?|bearer\s+|` +
 	`--?(?:password|passwd|token|secret|api-key)\s+["']?|` +
-	`\bcurl\s(?:[^|;&]*?\s)?(?:-u|--user)[\s=]*["']?[^\s:"']+:|` +
 	`\b(?:sk-ant-|rcc[a-z]_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-))[^\s"'⏎]+`)
 
-// urlPassRe finds the password in https://user:password@host.
-var urlPassRe = regexp.MustCompile(`(://[^\s/:@]*:)[^\s/@]+@`)
+// Each in a pass of its own, because what they skip may hold another secret:
+// urlPassRe finds the password in https://user:password@host, curlUserRe the
+// one in curl -u user:password.
+var (
+	urlPassRe  = regexp.MustCompile(`(://[^\s/:@]*:)[^\s/@]+@`)
+	curlUserRe = regexp.MustCompile(`(\bcurl\s(?:[^|;&]*?\s)?(?:-u|--user)[\s=]*["']?[^\s:"']+:)[^\s"'⏎]+`)
+)
 
 func summarize(s string) string {
 	// Show just the user's command, not Claude's setup preamble.
@@ -315,7 +323,9 @@ func summarize(s string) string {
 		s = s[i+5:]
 	}
 	s = strings.ReplaceAll(s, "\n", "⏎")
-	s = urlPassRe.ReplaceAllString(secretRe.ReplaceAllString(s, "${1}…"), "${1}…@")
+	s = secretRe.ReplaceAllString(s, "${1}…")
+	s = curlUserRe.ReplaceAllString(s, "${1}…")
+	s = urlPassRe.ReplaceAllString(s, "${1}…@")
 	if len(s) > 160 {
 		s = s[:160] + "…"
 	}

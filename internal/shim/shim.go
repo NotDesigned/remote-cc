@@ -48,8 +48,8 @@ func Run(cmdStr string) int {
 		}
 	}
 	ex := exchange(c, st, rw.CwdFile)
-	if ex.HasRmGuard {
-		rmGuardSent(st.RmGuard.ID)
+	if st.RmGuard != nil {
+		settleRmGuard(st.RmGuard.ID, ex.RmGuardSettled)
 	}
 	for _, p := range named {
 		if slices.Contains(ex.Missing, p.There) {

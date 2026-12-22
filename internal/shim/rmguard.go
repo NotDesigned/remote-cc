@@ -28,7 +28,7 @@ func moveRmGuard(setup string) (moved, guard string) {
 	return strings.ReplaceAll(setup, m[1], `"$RCC_RM_GUARD"`), m[1] + "/rm"
 }
 
-// sendRmGuard names the script to A, and sends it along until A has it.
+// sendRmGuard names the script to A, and sends it along until A needs it no more.
 func sendRmGuard(file string) *proto.RmGuard {
 	if file == "" {
 		return nil
@@ -45,9 +45,15 @@ func sendRmGuard(file string) *proto.RmGuard {
 	return g
 }
 
-// rmGuardSent notes, for the rest of the session, that A has script id.
-func rmGuardSent(id string) {
-	if f := runFile("rm-guard-" + id); f != "" {
+// settleRmGuard notes whether script id must go along with the next command: A
+// may lose it, when its temporary directory is cleaned.
+func settleRmGuard(id string, settled bool) {
+	f := runFile("rm-guard-" + id)
+	switch {
+	case f == "":
+	case settled:
 		os.WriteFile(f, nil, 0o600)
+	default:
+		os.Remove(f)
 	}
 }
