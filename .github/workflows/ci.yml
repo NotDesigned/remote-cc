@@ -79,6 +79,12 @@ jobs:
           tags: rcc-test:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # `account login --rcb` reads the link this Claude Code prints; its format has changed before.
+      - name: sign-in link of the image's Claude Code
+        run: |
+          docker run --rm --entrypoint sh -e CLAUDE_CODE_FULL_SIGN_IN_LINK=1 rcc-test:ci \
+            -c 'timeout 20 script -qfc "claude auth login" /dev/null </dev/null || true' > "$RUNNER_TEMP/sign-in"
+          RCC_TEST_SIGN_IN_OUTPUT="$RUNNER_TEMP/sign-in" go test -count=1 -v -run TestRealSignInLink ./internal/client
       - name: binaries
         run: TARGETS=linux/amd64 ./scripts/build.sh
       - name: end-to-end

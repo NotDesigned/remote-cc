@@ -1,4 +1,5 @@
-# Builds the remote-cc server and egress images (amd64 + arm64) and pushes them to GHCR.
+# Builds the remote-cc server and egress images (amd64 + arm64) and pushes them to GHCR, once CI
+# has passed on the commit: `latest` is what `server update` rolls out to every user.
 name: server image
 
 on:
@@ -7,15 +8,38 @@ on:
   workflow_dispatch:
     inputs:
       claude_version:
-        description: "Claude Code version to bake in (stable, latest, or e.g. 2.1.330); empty: the one in deploy/Dockerfile"
+        description: "Claude Code version to bake in (stable, latest, or e.g. 2.1.330); empty: the one in deploy/Dockerfile. CI has not tested any other, so it is published as claude-VERSION only, never as latest"
         default: ""
 
 permissions:
+  actions: read
   contents: read
   packages: write
 
 jobs:
+  # The tag is usually pushed right after main, while CI still runs there: wait for it.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Wait for a passing CI run on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100"
+          for try in $(seq 80); do
+            states=$(gh api "$runs" --jq '.workflow_runs[] | .conclusion // "running"') || states=running
+            if grep -qx success <<<"$states"; then exit 0; fi
+            # No run at all may only mean that it has not been created yet.
+            if [ -n "$states" ] && ! grep -qx running <<<"$states"; then break; fi
+            if [ -z "$states" ] && [ "$try" -ge 10 ]; then break; fi
+            sleep 30
+          done
+          echo "::error::CI has not passed on $GITHUB_SHA; nothing was published. Fix it, or rerun CI and then this workflow."
+          exit 1
+
   image:
+    needs: gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,9 +54,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/remote-cc-server
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ !inputs.claude_version }}
+            type=raw,value=claude-${{ inputs.claude_version }},enable=${{ !!inputs.claude_version }}
       - uses: docker/build-push-action@v6
         with:
           context: deploy
@@ -44,6 +70,8 @@ jobs:
 
   # rcc-egress: per-node network namespaces for --rcb sessions (deploy/egress).
   egress:
+    needs: gate
+    if: ${{ !inputs.claude_version }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
