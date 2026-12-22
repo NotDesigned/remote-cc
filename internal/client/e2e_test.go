@@ -20,6 +20,7 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "rcc-shim" {
 		os.Exit(shimcmd.Main(os.Args))
 	}
+	embeddedShim = func(string) []byte { return nil }
 	os.Exit(m.Run())
 }
 

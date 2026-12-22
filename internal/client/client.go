@@ -320,13 +320,16 @@ func (s *session) cacheDir() string { return s.facts["home"] + "/.cache/rcc" }
 // shimPath is where client/upload.sh puts the rcc-shim with this sha256.
 func (s *session) shimPath(sha string) string { return s.cacheDir() + "/shims/" + sha + "/rcc-shim" }
 
+// embeddedShim: tests use the program itself, never a build left by build.sh.
+var embeddedShim = embedded.Shim
+
 // shimBinary picks the rcc-shim build for the server's architecture.
 func (s *session) shimBinary() ([]byte, error) {
 	goarch := map[string]string{"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[s.facts["arch"]]
 	if goarch == "" {
 		return nil, fmt.Errorf("unsupported server architecture %q", s.facts["arch"])
 	}
-	if b := embedded.Shim(goarch); b != nil {
+	if b := embeddedShim(goarch); b != nil {
 		return b, nil
 	}
 	if runtime.GOOS == "linux" && runtime.GOARCH == goarch {
