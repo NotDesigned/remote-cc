@@ -243,7 +243,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	}()
 
 	werr := cmd.Wait()
-	if signalled.Load() {
+	if signalled.Load() && runtime.GOOS != "windows" { // there the signal ended the whole tree
 		signalGroup(cmd, "KILL") // told to end: also what ignored that
 	}
 	ended.Store(true)

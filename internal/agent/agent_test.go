@@ -362,18 +362,23 @@ func TestRgJSONPathsOnWindows(t *testing.T) {
 func TestRmGuardAnswer(t *testing.T) {
 	a := &Agent{opt: Options{TempDir: t.TempDir()}}
 	g := &proto.RmGuard{ID: "0123456789abcdef", Home: "/root"}
-	if dir, settled := a.rmGuard(g); settled || dir != "" {
+	if dir, settled := a.rmGuard(g); runtime.GOOS == "windows" {
+		if !settled || dir != "" {
+			t.Fatalf("Windows never uses it: %q %v", dir, settled)
+		}
+		return
+	} else if settled || dir != "" {
 		t.Fatalf("without the script: %q %v", dir, settled)
 	}
 	g.Script = "#!/bin/sh\nown=/x\nleft=/root\n"
 	dir, settled := a.rmGuard(g)
-	if !settled || (dir == "") != (runtime.GOOS == "windows") {
+	if !settled || dir == "" {
 		t.Fatalf("with the script: %q %v", dir, settled)
 	}
 	// A cleaned temporary directory: asked for again, not forgotten.
 	os.RemoveAll(filepath.Join(a.opt.TempDir, "rm-guard"))
 	g.Script = ""
-	if dir, settled := a.rmGuard(g); runtime.GOOS != "windows" && (settled || dir != "") {
+	if dir, settled := a.rmGuard(g); settled || dir != "" {
 		t.Fatalf("after the directory was cleaned: %q %v", dir, settled)
 	}
 }
