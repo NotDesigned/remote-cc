@@ -2,6 +2,9 @@ package client
 
 import (
 	"errors"
+	"net/url"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +103,38 @@ func TestLinkWatch(t *testing.T) {
 	w.Write([]byte("Opening browser to sign in\u2026\r\nIf the browser didn't open, visit:\r\n\x1b]8;;" + full + "\x07\x1b[94m" + full + "\x1b[39m\x1b]8;;\x07\r\nPaste code here if prompted > "))
 	if found != full {
 		t.Fatalf("full link in OSC 8: found %q", found)
+	}
+}
+
+// TestRealSignInLink reads what `claude auth login` of the server image printed
+// (CI saves it), and checks what remote-claude-browser asks of the link.
+func TestRealSignInLink(t *testing.T) {
+	file := os.Getenv("RCC_TEST_SIGN_IN_OUTPUT")
+	if file == "" {
+		t.Skip("RCC_TEST_SIGN_IN_OUTPUT is not set")
+	}
+	out, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found string
+	w := &linkWatch{found: func(u string) { found = u }, missed: func(short bool) { t.Errorf("no link found (a short one: %v)", short) }}
+	w.Write(out)
+	if found == "" {
+		t.Fatalf("no sign-in link in:\n%q", out)
+	}
+	u, err := url.Parse(found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"client_id", "code_challenge", "state"} {
+		if u.Query().Get(name) == "" {
+			t.Errorf("the link has no %s", name)
+		}
+	}
+	back, err := url.Parse(u.Query().Get("redirect_uri"))
+	if err != nil || back.Scheme != "https" || !slices.Contains([]string{"claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"}, back.Hostname()) {
+		t.Errorf("redirect_uri %q is not one remote-claude-browser follows", u.Query().Get("redirect_uri"))
 	}
 }
 

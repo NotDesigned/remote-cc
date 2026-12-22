@@ -64,11 +64,11 @@ RCC=dist/rcc-linux-amd64 IMAGE=rcc-test:ci sh test/integration.sh
 - `test`：gofmt、三个平台（linux、darwin、windows）的 `go vet`、`go test ./...`（包括文档检查）。
 - `local-side`：在真实的 Windows 和 macOS 上测试电脑一侧（Git Bash、Job Object、Claude 式的命令、转发的 git 调用、配置文件的原子写入、第一次运行时的历史档案名）。
 - `shellcheck`：所有 shell 脚本。
-- `integration`：在 runner 上构建镜像，运行端到端测试。
+- `integration`：在 runner 上构建镜像，检查其中的 Claude Code 打印的登录链接 `account login --rcb` 认得出，再运行端到端测试。
 
 ## 镜像
 
-`.github/workflows/image.yml` 在推送 `v*` 标签时构建服务端镜像 `ghcr.io/notdesigned/remote-cc-server` 和出口主机镜像 `ghcr.io/notdesigned/remote-cc-egress`（amd64 和 arm64），标签是版本号和 `latest`。也可以在 Actions 页面手动运行，用 `claude_version` 指定打包的 Claude Code 版本。默认版本写在 `deploy/Dockerfile` 的 `CLAUDE_VERSION`，CI 的端到端测试用的也是它；升级 Claude Code 就改这一处再发版。
+`.github/workflows/image.yml` 在推送 `v*` 标签时构建服务端镜像 `ghcr.io/notdesigned/remote-cc-server` 和出口主机镜像 `ghcr.io/notdesigned/remote-cc-egress`（amd64 和 arm64），标签是版本号和 `latest`。它先等同一个提交的 CI 通过，没通过就不发布。也可以在 Actions 页面手动运行，用 `claude_version` 指定别的 Claude Code 版本；CI 没测过它，所以只发布成 `claude-<版本>`，不动 `latest`，部署者用 `server update --image` 选用。默认版本写在 `deploy/Dockerfile` 的 `CLAUDE_VERSION`，CI 的端到端测试用的也是它；升级 Claude Code 就改这一处再发版。
 
 本地构建：`docker build deploy`。会临时占用约 2GB 的构建缓存，磁盘紧张的机器不要在本地构建，也不要在正在提供服务的服务器上构建或测试。
 
