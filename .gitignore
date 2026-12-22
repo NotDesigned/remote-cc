@@ -3,3 +3,4 @@
 *.sock
 /internal/embedded/shims/rcc-shim-*
 __pycache__/
+/.claude/
