@@ -147,15 +147,19 @@ func rgTarget(cwd, root string, args []string) (dir string, paths []int, ok bool
 	return dir, pos, true
 }
 
-// rgMissingFile marks, for the rest of the session, that A has no rg: the
-// run directory holds the command channel's socket.
-func rgMissingFile() string {
+// runFile is a file in the session's run directory, which holds the command
+// channel's socket: what is noted there counts for the session. "" if there
+// is none.
+func runFile(name string) string {
 	addr := os.Getenv(EnvSock)
 	if strings.HasPrefix(addr, "tcp:") || addr == "" {
 		return ""
 	}
-	return path.Join(path.Dir(strings.TrimPrefix(addr, "unix:")), "rg-missing")
+	return path.Join(path.Dir(strings.TrimPrefix(addr, "unix:")), name)
 }
+
+// rgMissingFile marks, for the rest of the session, that A has no rg.
+func rgMissingFile() string { return runFile("rg-missing") }
 
 func rgMissingOnA() bool {
 	f := rgMissingFile()

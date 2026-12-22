@@ -193,6 +193,11 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 		cmd.Env = append(cmd.Env, "RCC_CWD_FILE="+filepath.ToSlash(cwdFile))
 	}
 
+	guard := a.rmGuard(st.RmGuard)
+	if guard != "" {
+		cmd.Env = append(cmd.Env, "RCC_RM_GUARD="+guard)
+	}
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -250,6 +255,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 			ex.Cwd = strings.TrimSpace(string(b))
 		}
 	}
+	ex.HasRmGuard = guard != ""
 	if ex.Code != 0 {
 		ex.Missing = missing(st.ServerPaths)
 	}

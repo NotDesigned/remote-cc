@@ -60,6 +60,16 @@ type Start struct {
 	// ServerPaths are paths on B that Cmd names ("~/…": in A's home). If the
 	// command fails, Exit.Missing tells which of them A does not have.
 	ServerPaths []string `json:"serverPaths,omitempty"`
+	// RmGuard is Claude Code's own check before rm, which Cmd expects at
+	// $RCC_RM_GUARD/rm.
+	RmGuard *RmGuard `json:"rmGuard,omitempty"`
+}
+
+// RmGuard is a script that Claude Code puts before rm on PATH.
+type RmGuard struct {
+	ID     string `json:"id"`               // a hash, in hex
+	Script string `json:"script,omitempty"` // until Exit.HasRmGuard: then the agent keeps it
+	Home   string `json:"home"`             // B's home, which the script names
 }
 
 // RgMissing is the agent's error when an rg Argv cannot run because the
@@ -76,6 +86,8 @@ type Exit struct {
 	Signal  string   `json:"signal,omitempty"`
 	Cwd     string   `json:"cwd,omitempty"`
 	Missing []string `json:"missing,omitempty"` // of Start.ServerPaths
+	// HasRmGuard: the agent keeps Start.RmGuard's script.
+	HasRmGuard bool `json:"hasRmGuard,omitempty"`
 }
 
 type Frame struct {

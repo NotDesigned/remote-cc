@@ -4,7 +4,9 @@ package client
 
 import (
 	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -55,7 +57,7 @@ func fakeServer(t *testing.T, claude string) (cfg Config, home string) {
 		}
 	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	tg := fakeSSH(t, `HOME="`+home+`" PATH="`+bin+`:$PATH" exec sh -c "$last"`)
+	tg := fakeSSH(t, `unset TMPDIR; HOME="`+home+`" PATH="`+bin+`:$PATH" exec sh -c "$last"`)
 	return Config{Target: tg, Account: "work", Dir: t.TempDir()}, home
 }
 
@@ -166,10 +168,12 @@ exec cat >/dev/null
 func TestFailureNamesServerPath(t *testing.T) {
 	const claude = `
 skill="$HOME/.claude/skills/s1"; mkdir -p "$skill"; echo text > "$skill/SKILL.md"
-bash() { "$CLAUDE_CODE_SHELL_PREFIX" "eval '$1' < /dev/null && pwd -P >| $HOME/cwd" 2>&1; echo "code $?"; }
+touch "$skill/setup"
+bash() { "$CLAUDE_CODE_SHELL_PREFIX" "{ test -x \$HOME/.claude/skills/s1/setup || :; } && eval '$1' < /dev/null && pwd -P >| $HOME/cwd" 2>&1; echo "code $?"; }
 bash 'echo out; cat ~/.claude/skills/s1/SKILL.md 2>/dev/null'
 bash 'cat ~/.claude/skills/s1/SKILL.md 2>/dev/null; true'
 bash 'cat ~/.claude/here ~/.claude/none 2>/dev/null'
+bash 'cat /no/such/file 2>/dev/null'
 "$CLAUDE_CODE_SHELL_PREFIX" 'cat ~/.claude/skills/s1/SKILL.md 2>/dev/null' 2>&1; echo "hook $?"
 `
 	cfg, home := fakeServer(t, claude)
@@ -181,7 +185,7 @@ bash 'cat ~/.claude/here ~/.claude/none 2>/dev/null'
 	}
 	out, _, _ := runCaptured(t, cfg, "")
 	want := "out\nrcc: this command ran on the user's computer; " + home + "/.claude/skills/s1/SKILL.md is on the server: open it with Read\ncode 1\n" +
-		"code 0\ncode 1\nhook 1\n"
+		"code 0\ncode 1\ncode 1\nhook 1\n"
 	if out != want {
 		t.Errorf("got:\n%s\nwant:\n%s", out, want)
 	}
@@ -218,5 +222,97 @@ echo "$* as ${CLAUDE_CONFIG_DIR##*/}"`)
 	var doc strings.Builder
 	if code, err := Doctor(cfg, &doc); code != 0 || err != nil || !strings.Contains(doc.String(), "none.sh is a path on the server") {
 		t.Errorf("doctor: %d %v\n%s", code, err, doc.String())
+	}
+}
+
+// bash355 is a Bash command as Claude Code 2.1.355 hands it over, with its
+// config directory at ~/.claude on the server (home).
+func bash355(t *testing.T, home, command string) string {
+	t.Helper()
+	b, err := os.ReadFile("../shim/testdata/bash-2.1.355")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := strings.Replace(string(b), "'cat /etc/claude-code/managed-settings.json'", "'"+strings.ReplaceAll(command, "'", `'"'"'`)+"'", 1)
+	return strings.ReplaceAll(s, "/root/.claude", home+"/.claude")
+}
+
+// Claude Code's rm check, a script on the server, works on the user's
+// computer: for rm there, and for this user's home directory.
+func TestRmGuard(t *testing.T) {
+	cfg, home := fakeServer(t, `
+for f in "$HOME"/cmd*; do "$CLAUDE_CODE_SHELL_PREFIX" "$(cat "$f")" 2>&1; echo "code $?"; done
+ls "$(dirname "${RCC_SOCK#unix:}")" | grep rm-guard`)
+	pc := filepath.Join(t.TempDir(), "it's me")
+	t.Setenv("HOME", pc)
+	os.MkdirAll(pc, 0o755)
+	guard := filepath.Join(home, ".claude/rm-guard/fdb0a51bbfa1076ab253933f23a8d0b6")
+	os.MkdirAll(guard, 0o755)
+	os.WriteFile(filepath.Join(guard, "rm"), []byte(`#!/bin/sh
+left=`+home+`
+own=`+filepath.Dir(guard)+`
+[ "$#:${1-}" != 1:-f ] || exit 0
+[ "$2" != "$left" ] || { echo "refused; own rm: $([ "$0" = "$own/fdb0a51bbfa1076ab253933f23a8d0b6/rm" ] && echo yes)"; exit 1; }
+exec /bin/rm "$@"
+`), 0o755)
+	os.WriteFile(filepath.Join(home, "cmd1"), []byte(bash355(t, home, "touch a; rm -f a && ls")), 0o644)
+	os.WriteFile(filepath.Join(home, "cmd2"), []byte(bash355(t, home, `case $(command -v rm) in "`+home+`"*) echo server; esac; rm -rf ~`)), 0o644)
+	out, _, _ := runCaptured(t, cfg, "")
+	if want := "code 0\nrefused; own rm: yes\ncode 1\nrm-guard-fdb0a51bbfa1076ab253933f23a8d0b6\n"; out != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
+	}
+	if _, err := os.Stat(pc); err != nil {
+		t.Error("the home directory is gone")
+	}
+}
+
+// TestBashWithClaude runs real Claude Code (RCC_TEST_CLAUDE) in a session:
+// the server-path line and the rm check with the commands it really makes.
+// Set TMPDIR to a directory outside /tmp, with a short name (a socket goes
+// there): Claude Code has no rm check when its config directory is a
+// temporary one.
+func TestBashWithClaude(t *testing.T) {
+	claude := os.Getenv("RCC_TEST_CLAUDE")
+	if claude == "" {
+		t.Skip("set RCC_TEST_CLAUDE")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	results := filepath.Join(t.TempDir(), "results")
+	mock := exec.Command("python3", "-I", "../../test/mockapi.py", "--listen", addr, "--log", results,
+		"--command", "cat /etc/claude-code/managed-settings.json",
+		"--command", `ls ~/.claude/skills`,
+		"--command", "touch a b; rm a; ls",
+		"--command", `sh ./clean.sh`) // Claude Code does not see this rm, only its check does
+	if err := mock.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mock.Process.Kill(); mock.Wait() })
+	time.Sleep(500 * time.Millisecond)
+	cfg, home := fakeServer(t, `export IS_SANDBOX=1 ANTHROPIC_BASE_URL=http://`+addr+` ANTHROPIC_API_KEY=sk-ant-test CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+exec "`+claude+`" "$@"`)
+	os.MkdirAll(filepath.Join(home, ".claude/skills/s"), 0o755)
+	pc := t.TempDir()
+	t.Setenv("HOME", pc)
+	os.WriteFile(filepath.Join(cfg.Dir, "clean.sh"), []byte("rm -rf \"$HOME\"\n"), 0o644)
+	cfg.ClaudeArgs = []string{"-p", "go", "--dangerously-skip-permissions"}
+	out, errOut, code := runCaptured(t, cfg, "")
+	b, _ := os.ReadFile(results)
+	res := strings.Split(strings.TrimSpace(string(b)), "\n")
+	t.Logf("code %d\n%s\n%s\n%s", code, out, errOut, b)
+	if len(res) != 4 {
+		t.Fatalf("%d results", len(res))
+	}
+	for i, want := range []string{"No such file", home + "/.claude/skills is on the server", `b\nclean.sh"`, "this rm was refused"} {
+		if !strings.Contains(res[i], want) || (i != 1 && strings.Contains(res[i], "on the server")) {
+			t.Errorf("result %d: %s, want %q", i+1, res[i], want)
+		}
+	}
+	if _, err := os.Stat(pc); err != nil {
+		t.Error("the home directory is gone")
 	}
 }

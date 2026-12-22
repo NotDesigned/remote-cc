@@ -37,17 +37,20 @@ func Run(cmdStr string) int {
 	for k, v := range addedEnv(os.Environ(), parentEnviron()) {
 		env[k] = v
 	}
-	st := start(proto.Start{Cmd: rw.Cmd, Cwd: cwd, Env: env, CaptureCwd: rw.CwdFile != ""})
+	st := start(proto.Start{Cmd: rw.Cmd, Cwd: cwd, Env: env, CaptureCwd: rw.CwdFile != "", RmGuard: sendRmGuard(rw.RmGuard)})
 	// Only Claude's Bash tracks the working directory: hooks, statusLine and
 	// MCP servers are not Claude's to correct.
 	var named []serverPath
 	if st.CaptureCwd {
-		named = serverPaths(rw.Cmd, os.Getenv("HOME"), os.Getenv("CLAUDE_CONFIG_DIR"))
+		named = serverPaths(rw.User, os.Getenv("HOME"), os.Getenv("CLAUDE_CONFIG_DIR"))
 		for _, p := range named {
 			st.ServerPaths = append(st.ServerPaths, p.There)
 		}
 	}
 	ex := exchange(c, st, rw.CwdFile)
+	if ex.HasRmGuard {
+		rmGuardSent(st.RmGuard.ID)
+	}
 	for _, p := range named {
 		if slices.Contains(ex.Missing, p.There) {
 			fmt.Fprintf(os.Stderr, "rcc: this command ran on the user's computer; %s is on the server: open it with Read\n", p.Path)
