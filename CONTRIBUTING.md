@@ -68,7 +68,7 @@ RCC=dist/rcc-linux-amd64 IMAGE=rcc-test:ci sh test/integration.sh
 
 ## 镜像
 
-`.github/workflows/image.yml` 在推送 `v*` 标签时构建服务端镜像 `ghcr.io/notdesigned/remote-cc-server` 和出口主机镜像 `ghcr.io/notdesigned/remote-cc-egress`（amd64 和 arm64），标签是版本号和 `latest`。也可以在 Actions 页面手动运行，用 `claude_version` 指定打包的 Claude Code 版本（默认 `stable`）。
+`.github/workflows/image.yml` 在推送 `v*` 标签时构建服务端镜像 `ghcr.io/notdesigned/remote-cc-server` 和出口主机镜像 `ghcr.io/notdesigned/remote-cc-egress`（amd64 和 arm64），标签是版本号和 `latest`。也可以在 Actions 页面手动运行，用 `claude_version` 指定打包的 Claude Code 版本。默认版本写在 `deploy/Dockerfile` 的 `CLAUDE_VERSION`，CI 的端到端测试用的也是它；升级 Claude Code 就改这一处再发版。
 
 本地构建：`docker build deploy`。会临时占用约 2GB 的构建缓存，磁盘紧张的机器不要在本地构建，也不要在正在提供服务的服务器上构建或测试。
 

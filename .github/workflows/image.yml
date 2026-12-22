@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       claude_version:
-        description: "Claude Code version to bake in (stable, latest, or e.g. 2.1.330)"
-        default: stable
+        description: "Claude Code version to bake in (stable, latest, or e.g. 2.1.330); empty: the one in deploy/Dockerfile"
+        default: ""
 
 permissions:
   contents: read
@@ -40,7 +40,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: CLAUDE_VERSION=${{ inputs.claude_version || 'stable' }}
+          build-args: ${{ inputs.claude_version && format('CLAUDE_VERSION={0}', inputs.claude_version) || '' }}
 
   # rcc-egress: per-node network namespaces for --rcb sessions (deploy/egress).
   egress:

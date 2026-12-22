@@ -3,7 +3,8 @@
 
 # --- stage 1: fetch the Claude Code native build
 FROM debian:bookworm-slim AS claude
-ARG CLAUDE_VERSION=stable
+# The one place that sets the released version: CI tests this one, image.yml ships it.
+ARG CLAUDE_VERSION=2.1.355
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
  && HOME=/tmp/c bash -c 'curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_VERSION"' \
  && cp "$(readlink -f /tmp/c/.local/bin/claude)" /claude \
