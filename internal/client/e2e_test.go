@@ -113,3 +113,30 @@ exit 3`)
 		t.Errorf("left on the server: %q", l)
 	}
 }
+
+// Claude's Bash runs on the user's computer, its skills are on the server. A
+// Bash command that fails over a skill's path says so on stderr, after its own
+// output; hooks and MCP servers, which are not Claude's to correct, do not.
+func TestFailureNamesServerPath(t *testing.T) {
+	const claude = `
+skill="$HOME/.claude/skills/s1"; mkdir -p "$skill"; echo text > "$skill/SKILL.md"
+bash() { "$CLAUDE_CODE_SHELL_PREFIX" "eval '$1' < /dev/null && pwd -P >| $HOME/cwd" 2>&1; echo "code $?"; }
+bash 'echo out; cat ~/.claude/skills/s1/SKILL.md 2>/dev/null'
+bash 'cat ~/.claude/skills/s1/SKILL.md 2>/dev/null; true'
+bash 'cat ~/.claude/here ~/.claude/none 2>/dev/null'
+"$CLAUDE_CODE_SHELL_PREFIX" 'cat ~/.claude/skills/s1/SKILL.md 2>/dev/null' 2>&1; echo "hook $?"
+`
+	cfg, home := fakeServer(t, claude)
+	t.Setenv("HOME", t.TempDir()) // the user's computer
+	os.MkdirAll(filepath.Join(home, ".claude"), 0o755)
+	for _, h := range []string{home, os.Getenv("HOME")} {
+		os.MkdirAll(filepath.Join(h, ".claude"), 0o755)
+		os.WriteFile(filepath.Join(h, ".claude", "here"), nil, 0o644)
+	}
+	out, _, _ := runCaptured(t, cfg, "")
+	want := "out\nrcc: this command ran on the user's computer; " + home + "/.claude/skills/s1/SKILL.md is on the server: open it with Read\ncode 1\n" +
+		"code 0\ncode 1\nhook 1\n"
+	if out != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out, want)
+	}
+}

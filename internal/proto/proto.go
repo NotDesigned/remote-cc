@@ -57,6 +57,9 @@ type Start struct {
 	// Paths are the indexes in Argv[1:] of the arguments that are file
 	// paths (rg only; mapped to the local form on Windows).
 	Paths []int `json:"paths,omitempty"`
+	// ServerPaths are paths on B that Cmd names ("~/…": in A's home). If the
+	// command fails, Exit.Missing tells which of them A does not have.
+	ServerPaths []string `json:"serverPaths,omitempty"`
 }
 
 // RgMissing is the agent's error when an rg Argv cannot run because the
@@ -69,9 +72,10 @@ type Signal struct {
 }
 
 type Exit struct {
-	Code   int    `json:"code"`
-	Signal string `json:"signal,omitempty"`
-	Cwd    string `json:"cwd,omitempty"`
+	Code    int      `json:"code"`
+	Signal  string   `json:"signal,omitempty"`
+	Cwd     string   `json:"cwd,omitempty"`
+	Missing []string `json:"missing,omitempty"` // of Start.ServerPaths
 }
 
 type Frame struct {

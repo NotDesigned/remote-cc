@@ -250,8 +250,28 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 			ex.Cwd = strings.TrimSpace(string(b))
 		}
 	}
+	if ex.Code != 0 {
+		ex.Missing = missing(st.ServerPaths)
+	}
 	a.logf("exit pid=%d code=%d %s", cmd.Process.Pid, ex.Code, time.Since(start).Round(time.Millisecond))
 	return ex, nil
+}
+
+// missing are the paths (proto.Start.ServerPaths) that commands here cannot
+// reach: not there, or in a directory of another user.
+func missing(paths []string) []string {
+	home, _ := os.UserHomeDir()
+	var out []string
+	for _, p := range paths {
+		local := pathmap.ToLocal(runtime.GOOS, p)
+		if rest, ok := strings.CutPrefix(p, "~"); ok {
+			local = filepath.Join(home, filepath.FromSlash(rest))
+		}
+		if _, err := os.Stat(local); err != nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func mergeEnv(base []string, over map[string]string) []string {

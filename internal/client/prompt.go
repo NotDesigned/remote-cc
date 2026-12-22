@@ -41,9 +41,8 @@ func systemPrompt(p promptInfo) string {
 	fmt.Fprintf(&b, "- User-level configuration (settings.json, CLAUDE.md, skills, agents, commands, output-styles) is read from %s on the server%s. "+
 		"Change it there with the file tools, not with Bash: the user's computer's own %s is not read in this session.\n",
 		p.ConfigDir, configWhere(p), localClaudeDir(p))
-	b.WriteString("- The files of those skills and of plugins (a skill's \"base directory\") are on the server too: open them with Read. " +
-		"In Bash such a path is missing or \"Permission denied\", because it names a place on the user's computer; " +
-		"to run a script from there, first copy it into the project with Read and Write.\n")
+	b.WriteString("- The files of those skills and of plugins (a skill's \"base directory\") are on the server too: open them with Read, not Bash. " +
+		"To run a script from there, first copy it into the project with Read and Write.\n")
 	b.WriteString("- Hook and statusLine commands run on the user's computer, so a script they name must be a path on that computer " +
 		"(for example inside the project), not a path on the server.\n")
 	if p.GOOS == "windows" {

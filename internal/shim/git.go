@@ -42,7 +42,7 @@ func Git(args []string) int {
 		Cwd:  dir,
 		Env:  gitEnv(os.Environ()),
 		Argv: append([]string{"git"}, rest...),
-	}), "")
+	}), "").Code
 }
 
 // gitTarget works out the directory a git command acts on (cwd, changed by

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -309,5 +310,24 @@ func TestRgJSONPathsOnWindows(t *testing.T) {
 		`{"type":"begin","data":{"path":{"text":"./sub/b.go"}}}` + "\n"
 	if out.String() != want {
 		t.Fatalf("%s", out.String())
+	}
+}
+
+// A command that fails says which of the server's paths it names are not on
+// this computer; one that succeeds says nothing.
+func TestMissingServerPaths(t *testing.T) {
+	addr := startAgent(t)
+	local, rdir := remoteDir(t)
+	os.MkdirAll(filepath.Join(local, "home", ".claude"), 0o755)
+	os.WriteFile(filepath.Join(local, "here"), nil, 0o644)
+	t.Setenv("HOME", filepath.Join(local, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(local, "home"))
+	paths := []string{rdir + "/here", rdir + "/gone", "~/.claude", "~/.claude/skills"}
+	r := call(t, addr, proto.Start{Cmd: "exit 3", Cwd: rdir, ServerPaths: paths})
+	if want := []string{rdir + "/gone", "~/.claude/skills"}; r.exit.Code != 3 || !reflect.DeepEqual(r.exit.Missing, want) {
+		t.Errorf("%+v, want missing %q", r.exit, want)
+	}
+	if r := call(t, addr, proto.Start{Cmd: "true", Cwd: rdir, ServerPaths: paths}); r.exit.Code != 0 || r.exit.Missing != nil {
+		t.Errorf("a command that succeeded: %+v", r.exit)
 	}
 }
