@@ -114,6 +114,25 @@ func remoteDir(t *testing.T) (local, remote string) {
 	return d, pathmap.ToRemote(runtime.GOOS, d)
 }
 
+// A shell that hangs is reported, and does not stay behind.
+func TestCheckHangingShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in shell is a script")
+	}
+	defer func(d time.Duration) { checkTimeout = d }(checkTimeout)
+	checkTimeout = 500 * time.Millisecond
+	dir := t.TempDir()
+	sh := filepath.Join(dir, "sh")
+	os.WriteFile(sh, []byte("#!/bin/sh\n(sleep 2; echo alive > "+dir+"/late)\n"), 0o755)
+	a, _ := New(Options{Shell: sh})
+	if err := a.Check(dir); err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("%v", err)
+	}
+	if appears(filepath.Join(dir, "late"), 3*time.Second) {
+		t.Error("the shell's child went on")
+	}
+}
+
 func TestClaudeStyleCommand(t *testing.T) {
 	addr := startAgent(t)
 	local, rdir := remoteDir(t)

@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -58,20 +59,16 @@ func (a *Agent) Shell() string { return a.shell }
 // Check runs a trivial command the way Claude's commands will run, so that a
 // broken shell is reported before Claude starts instead of as silent failures.
 func (a *Agent) Check(dir string) error {
-	cmd := exec.Command(a.shell, "-c", wrapScript("echo rcc-shell-ok"))
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.shell, "-c", wrapScript("echo rcc-shell-ok"))
 	cmd.Dir = dir
+	cmd.WaitDelay = time.Second // a child may hold its output open
 	setProcessGroup(cmd)
-	done := make(chan struct{})
-	var out []byte
-	var err error
-	go func() { out, err = cmd.CombinedOutput(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		if cmd.Process != nil {
-			cmd.Process.Kill()
-		}
-		return fmt.Errorf("%s did not answer within 20s", a.shell)
+	cmd.Cancel = func() error { signalGroup(cmd, "KILL"); return nil }
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s did not answer within %v", a.shell, checkTimeout)
 	}
 	if strings.Contains(string(out), "rcc-shell-ok") {
 		return nil
@@ -82,6 +79,9 @@ func (a *Agent) Check(dir string) error {
 	}
 	return fmt.Errorf("%s -c 'echo rcc-shell-ok' failed (%v): %s", a.shell, err, msg)
 }
+
+// checkTimeout is how long Check waits for the shell.
+var checkTimeout = 20 * time.Second
 
 // Serve accepts connections until l is closed.
 func (a *Agent) Serve(l net.Listener) error {
@@ -291,10 +291,17 @@ func mergeEnv(base []string, over map[string]string) []string {
 	return out
 }
 
-// secretRe finds what looks like a secret in a command line (a value after
-// token=, password: …, a bearer token, or an Anthropic or RCB key), so the
-// log keeps only its name.
-var secretRe = regexp.MustCompile(`(?i)((?:token|secret|passw(?:or)?d|api[_-]?key|authorization)["']?\s*[=:]\s*["']?(?:bearer\s+)?|bearer\s+|\b(?:sk-ant-|rcc[a-z]_))[^\s"'⏎]+`)
+// secretRe finds what looks like a secret in a command line, so the log keeps
+// only what comes before it: a value after token=, SECRET_KEY=, --password or
+// Bearer; curl -u's password; a key by its well-known prefix.
+var secretRe = regexp.MustCompile(`(?i)(` +
+	`(?:token|secret|passw(?:or)?d|api[_-]?key|authorization)[\w-]*["']?\s*[=:]\s*["']?(?:bearer\s+)?|bearer\s+|` +
+	`--?(?:password|passwd|token|secret|api-key)\s+["']?|` +
+	`\bcurl\s(?:[^|;&]*?\s)?(?:-u|--user)[\s=]*["']?[^\s:"']+:|` +
+	`\b(?:sk-ant-|rcc[a-z]_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-))[^\s"'⏎]+`)
+
+// urlPassRe finds the password in https://user:password@host.
+var urlPassRe = regexp.MustCompile(`(://[^\s/:@]*:)[^\s/@]+@`)
 
 func summarize(s string) string {
 	// Show just the user's command, not Claude's setup preamble.
@@ -302,7 +309,7 @@ func summarize(s string) string {
 		s = s[i+5:]
 	}
 	s = strings.ReplaceAll(s, "\n", "⏎")
-	s = secretRe.ReplaceAllString(s, "${1}…")
+	s = urlPassRe.ReplaceAllString(secretRe.ReplaceAllString(s, "${1}…"), "${1}…@")
 	if len(s) > 160 {
 		s = s[:160] + "…"
 	}
