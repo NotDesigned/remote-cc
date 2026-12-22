@@ -7,15 +7,14 @@ import (
 	"net"
 	"os"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"remote-cc/internal/agent"
 	"remote-cc/internal/client"
 	"remote-cc/internal/rcb"
 	"remote-cc/internal/remote"
-	"remote-cc/internal/shim"
 	"remote-cc/internal/sshconf"
+	"remote-cc/internal/table"
 	"remote-cc/internal/update"
 )
 
@@ -24,8 +23,9 @@ func runJoin(in *invocation) int {
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Printf("\nDone: this machine can now reach %s as %q.\n  %s account login %s     # sign in to Claude (once per machine)\n  %s %s           # in a project directory\n",
-		s.Host, s.Alias, remote.Prog, s.Alias, remote.Prog, s.Alias)
+	fmt.Printf("This computer can now reach %s as %s.\n", s.Host, s.Alias)
+	next(def{remote.Prog + " account login " + s.Alias, "sign in to Claude (once per computer)"},
+		def{remote.Prog + " " + s.Alias, "start Claude Code, in a project directory"})
 	return 0
 }
 
@@ -33,15 +33,14 @@ func runJoin(in *invocation) int {
 func runHostList(*invocation) int {
 	hosts := sshconf.Hosts()
 	if len(hosts) == 0 {
-		fmt.Printf("no HOSTs on this computer yet: %[1]s server setup SERVER, or %[1]s device join INVITE\n", remote.Prog)
+		fmt.Printf("no HOSTs yet: %[1]s device join INVITE, or %[1]s server setup SERVER\n", remote.Prog)
 		return 0
 	}
 	cwd, _ := os.Getwd()
 	use, dir, here := rcb.Lookup(cwd)
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "HOST\tSERVER\tUSER\t")
+	var rows [][]string
 	for _, h := range hosts {
-		server, user := "?", h.User
+		server := ""
 		if h.Host != "" {
 			server = h.Host
 			if h.Port != 22 {
@@ -51,19 +50,16 @@ func runHostList(*invocation) int {
 				server += " (via " + h.Jump + ")"
 			}
 		}
-		if user == "" {
-			user = "?"
-		}
 		note := ""
 		if here && use.Server == h.Alias {
-			note = "default in " + dir + " (host use)"
+			note = "set for " + dir
 			if use.Profile != "" {
-				note = "default in " + dir + " (rcb use)"
+				note += " (rcb use)"
 			}
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", h.Alias, server, user, note)
+		rows = append(rows, []string{h.Alias, server, h.User, note})
 	}
-	tw.Flush()
+	table.Print(os.Stdout, []string{"HOST", "SERVER", "USER", "NOTE"}, rows)
 	return 0
 }
 
@@ -88,13 +84,15 @@ func runDeviceRemove(in *invocation) int {
 func runVersion(in *invocation) int {
 	fmt.Println(remote.Prog, in.version)
 	if in.b("--check") {
-		if tag, err := update.Latest(); err == nil {
-			hint := ""
-			if update.Newer(tag, in.version) {
-				hint = "  (run: " + remote.Prog + " update)"
-			}
-			fmt.Printf("latest release: %s%s\n", tag, hint)
+		tag, err := update.Latest()
+		if err != nil {
+			return fail(fmt.Errorf("the latest release is unknown: %w", err))
 		}
+		hint := ""
+		if update.Newer(tag, in.version) {
+			hint = " (run: " + remote.Prog + " update)"
+		}
+		fmt.Printf("latest release: %s%s\n", tag, hint)
 	}
 	return 0
 }
@@ -127,18 +125,10 @@ func runUpdate(in *invocation) int {
 	if err != nil {
 		return fail(fmt.Errorf("update failed: %w", err))
 	}
-	fmt.Printf("updated %s to %s\nservers: run `%s server update SERVER` to update a remote-cc server\n", exe, tag, remote.Prog)
+	fmt.Printf("updated %s to %s\n", exe, tag)
+	next(def{remote.Prog + " server update SERVER", "update a server too, if you administer one"})
 	refreshStandIns(exe)
 	return 0
-}
-
-// runShim is rcc-shim: run one command string through the agent.
-func runShim(args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "rcc-shim: expected exactly one argument (the command string)")
-		return 126
-	}
-	return shim.Run(args[0])
 }
 
 // runServe runs the command agent alone, for debugging the command channel.

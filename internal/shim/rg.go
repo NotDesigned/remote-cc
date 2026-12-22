@@ -147,15 +147,19 @@ func rgTarget(cwd, root string, args []string) (dir string, paths []int, ok bool
 	return dir, pos, true
 }
 
-// rgMissingFile marks, for the rest of the session, that A has no rg: the
-// run directory holds the command channel's socket.
-func rgMissingFile() string {
+// runFile is a file in the session's run directory, which holds the command
+// channel's socket: what is noted there counts for the session. "" if there
+// is none.
+func runFile(name string) string {
 	addr := os.Getenv(EnvSock)
 	if strings.HasPrefix(addr, "tcp:") || addr == "" {
 		return ""
 	}
-	return path.Join(path.Dir(strings.TrimPrefix(addr, "unix:")), "rg-missing")
+	return path.Join(path.Dir(strings.TrimPrefix(addr, "unix:")), name)
 }
+
+// rgMissingFile marks, for the rest of the session, that A has no rg.
+func rgMissingFile() string { return runFile("rg-missing") }
 
 func rgMissingOnA() bool {
 	f := rgMissingFile()
@@ -196,7 +200,7 @@ func rgOnA(dir string, args []string, paths []int) (code int, done bool) {
 			if !wrote {
 				return 0, false
 			}
-			return fail("connection to local machine lost: %v", err), true
+			return fail("the connection to the user's computer was lost: %v", err), true
 		}
 		switch f.Type {
 		case proto.TStdout:
@@ -237,7 +241,7 @@ func execLocalRg(args []string) int {
 		err := syscall.Exec(real, append([]string{"rg"}, args...), os.Environ())
 		return fail("exec %s: %v", real, err)
 	}
-	fmt.Fprintln(os.Stderr, "rg: not installed on this machine")
+	fmt.Fprintln(os.Stderr, "rg: not installed on the server")
 	return 127
 }
 

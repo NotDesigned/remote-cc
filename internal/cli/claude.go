@@ -263,12 +263,12 @@ func runClaudeInstall(in *invocation) int {
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Printf("%s now runs Claude Code through remote-cc: in directories set with `%[2]s host use HOST`\n"+
-		"(or rcb use), in that container; elsewhere the local claude, if any.\n"+
-		"Point programs that run claude at it, for example:\n"+
-		"  Agent SDK (Python): ClaudeAgentOptions(cli_path=%[3]q)\n"+
-		"  Agent SDK (TypeScript): pathToClaudeCodeExecutable: %[3]q\n"+
-		"  everything: put %[4]s first in PATH\n", dst, remote.Prog, filepath.ToSlash(dst), dir)
+	fmt.Printf("%s runs Claude Code in the container set for a directory (%s host use HOST),\n"+
+		"elsewhere the local claude. Point programs that run claude at it:\n", dst, remote.Prog)
+	p := fmt.Sprintf("%q", filepath.ToSlash(dst))
+	next(def{"Agent SDK, Python", "ClaudeAgentOptions(cli_path=" + p + ")"},
+		def{"Agent SDK, TypeScript", "pathToClaudeCodeExecutable: " + p},
+		def{"everything", "put " + dir + " first in PATH"})
 	return 0
 }
 
@@ -365,7 +365,7 @@ func refreshStandIns(exe string) {
 			continue
 		}
 		if err := copyStandIn(exe, p); err != nil {
-			fmt.Fprintf(os.Stderr, "rcc: could not update %s: %v (run claude install again)\n", p, err)
+			fmt.Fprintf(os.Stderr, "rcc: could not update %s: %v; run: %s claude install\n", p, err, remote.Prog)
 		} else {
 			fmt.Printf("updated %s\n", p)
 		}
@@ -386,9 +386,10 @@ func runHostUse(in *invocation) int {
 			return fail(err)
 		}
 		if !had {
-			fmt.Printf("nothing was set for %s itself\n", cwd)
 			if u, dir, ok := rcb.Lookup(cwd); ok {
-				fmt.Printf("(%s is set for %s: clear it there)\n", u.Server, dir)
+				fmt.Printf("nothing was set for %s itself; %s is set for %s: clear it there\n", cwd, u.Server, dir)
+			} else {
+				fmt.Printf("nothing was set for %s\n", cwd)
 			}
 			return 0
 		}
@@ -402,7 +403,8 @@ func runHostUse(in *invocation) int {
 	if err := rcb.Remember(cwd, rcb.Use{Server: host, Account: in.s("--account"), History: in.s("--profile")}); err != nil {
 		return fail(err)
 	}
-	fmt.Printf("%s now uses %s.\n  %s                 # a session, here and in subdirectories\n"+
-		"  claude                    # too, once %[3]s claude install made it\n", cwd, host, remote.Prog)
+	fmt.Printf("%s now uses %s.\n", cwd, host)
+	next(def{remote.Prog, "start Claude Code, here and in subdirectories"},
+		def{remote.Prog + " claude install", "for programs that run claude"})
 	return 0
 }

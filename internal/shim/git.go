@@ -27,7 +27,7 @@ func Git(args []string) int {
 	if !local {
 		real := os.Getenv(EnvRealGit)
 		if real == "" {
-			fmt.Fprintln(os.Stderr, "git: not installed on this machine")
+			fmt.Fprintln(os.Stderr, "git: not installed on the server")
 			return 127
 		}
 		err := syscall.Exec(real, append([]string{"git"}, args...), os.Environ())
@@ -42,7 +42,7 @@ func Git(args []string) int {
 		Cwd:  dir,
 		Env:  gitEnv(os.Environ()),
 		Argv: append([]string{"git"}, rest...),
-	}), "")
+	}), "").Code
 }
 
 // gitTarget works out the directory a git command acts on (cwd, changed by

@@ -279,7 +279,7 @@ func Lookup(alias string) (Server, error) {
 	b, _ := os.ReadFile(filepath.Join(d, "config"))
 	m := blockRe(alias).Find(b)
 	if m == nil {
-		return Server{}, fmt.Errorf("%q is not a remote-cc server on this machine (see ~/.ssh/remote-cc/config)", alias)
+		return Server{}, fmt.Errorf("%s is not a HOST on this computer (see: %s host list)", alias, remote.Prog)
 	}
 	s := Server{Alias: alias}
 	gw := true

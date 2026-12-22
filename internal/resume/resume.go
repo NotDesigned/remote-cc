@@ -191,7 +191,7 @@ func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 		tr.Close()
 		return nil, ErrClosed
 	}
-	if c.cur != nil { // a concurrent Attach won
+	if c.cur != nil || c.recvd != recvd { // a concurrent Attach won (and may be over)
 		tr.Close()
 		return nil, errors.New("resume: transport replaced")
 	}

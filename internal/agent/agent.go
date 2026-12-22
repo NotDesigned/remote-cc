@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"remote-cc/internal/pathmap"
@@ -57,20 +59,16 @@ func (a *Agent) Shell() string { return a.shell }
 // Check runs a trivial command the way Claude's commands will run, so that a
 // broken shell is reported before Claude starts instead of as silent failures.
 func (a *Agent) Check(dir string) error {
-	cmd := exec.Command(a.shell, "-c", wrapScript("echo rcc-shell-ok"))
+	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, a.shell, "-c", wrapScript("echo rcc-shell-ok"))
 	cmd.Dir = dir
+	cmd.WaitDelay = time.Second // a child may hold its output open
 	setProcessGroup(cmd)
-	done := make(chan struct{})
-	var out []byte
-	var err error
-	go func() { out, err = cmd.CombinedOutput(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		if cmd.Process != nil {
-			cmd.Process.Kill()
-		}
-		return fmt.Errorf("%s did not answer within 20s", a.shell)
+	cmd.Cancel = func() error { signalGroup(cmd, "KILL"); return nil }
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s did not answer within %v", a.shell, checkTimeout)
 	}
 	if strings.Contains(string(out), "rcc-shell-ok") {
 		return nil
@@ -81,6 +79,9 @@ func (a *Agent) Check(dir string) error {
 	}
 	return fmt.Errorf("%s -c 'echo rcc-shell-ok' failed (%v): %s", a.shell, err, msg)
 }
+
+// checkTimeout is how long Check waits for the shell.
+var checkTimeout = 20 * time.Second
 
 // Serve accepts connections until l is closed.
 func (a *Agent) Serve(l net.Listener) error {
@@ -129,7 +130,7 @@ func (a *Agent) handle(nc net.Conn) {
 
 	dir := pathmap.ToLocal(runtime.GOOS, st.Cwd)
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		c.Write(proto.TError, []byte(fmt.Sprintf("rcc: working directory %q does not exist on the local machine", dir)))
+		c.Write(proto.TError, []byte(fmt.Sprintf("rcc: working directory %q does not exist on the user's computer", dir)))
 		return
 	}
 
@@ -154,7 +155,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 		}
 	case st.Argv[0] == "git":
 		if cmd, err = gitCommand(st.Argv[1:]); err != nil {
-			c.Write(proto.TStderr, []byte("git: not installed on the local machine (rcc runs Claude Code's git commands there)\n"))
+			c.Write(proto.TStderr, []byte("git: not installed on the user's computer (rcc runs Claude Code's git commands there)\n"))
 			return &proto.Exit{Code: 127}, nil
 		}
 	default:
@@ -192,6 +193,11 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 		cmd.Env = append(cmd.Env, "RCC_CWD_FILE="+filepath.ToSlash(cwdFile))
 	}
 
+	guard := a.rmGuard(st.RmGuard)
+	if guard != "" {
+		cmd.Env = append(cmd.Env, "RCC_RM_GUARD="+guard)
+	}
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -204,24 +210,30 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	procjob.TrackGroup(cmd.Process.Pid)
 	a.logf("run pid=%d cwd=%s cmd=%s", cmd.Process.Pid, dir, summarize(st.Cmd))
 
+	// Once the command has ended, its process group is whatever it left in
+	// the background: signals and the shim's end are no longer for it.
+	var ended atomic.Bool
 	// Pump frames from the shim: stdin, signals, and disconnects.
 	go func() {
+		in := proto.NewInput(stdin)
+		defer in.Close()
 		for {
 			f, err := c.Read()
 			if err != nil {
 				// Shim went away (killed, or ssh dropped): take the job down.
-				signalGroup(cmd, "KILL")
-				stdin.Close()
+				if !ended.Load() {
+					signalGroup(cmd, "KILL")
+				}
 				return
 			}
 			switch f.Type {
 			case proto.TStdin:
-				stdin.Write(f.Payload)
+				in.Write(f.Payload)
 			case proto.TStdinEOF:
-				stdin.Close()
+				in.Close()
 			case proto.TSignal:
 				var s proto.Signal
-				if json.Unmarshal(f.Payload, &s) == nil {
+				if json.Unmarshal(f.Payload, &s) == nil && !ended.Load() {
 					a.logf("signal %s -> pid=%d", s.Name, cmd.Process.Pid)
 					signalGroup(cmd, s.Name)
 				}
@@ -230,6 +242,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	}()
 
 	werr := cmd.Wait()
+	ended.Store(true)
 	if flush != nil {
 		flush()
 	}
@@ -242,8 +255,29 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 			ex.Cwd = strings.TrimSpace(string(b))
 		}
 	}
+	ex.HasRmGuard = guard != ""
+	if ex.Code != 0 {
+		ex.Missing = missing(st.ServerPaths)
+	}
 	a.logf("exit pid=%d code=%d %s", cmd.Process.Pid, ex.Code, time.Since(start).Round(time.Millisecond))
 	return ex, nil
+}
+
+// missing are the paths (proto.Start.ServerPaths) that commands here cannot
+// reach: not there, or in a directory of another user.
+func missing(paths []string) []string {
+	home, _ := os.UserHomeDir()
+	var out []string
+	for _, p := range paths {
+		local := pathmap.ToLocal(runtime.GOOS, p)
+		if rest, ok := strings.CutPrefix(p, "~"); ok {
+			local = filepath.Join(home, filepath.FromSlash(rest))
+		}
+		if _, err := os.Stat(local); err != nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func mergeEnv(base []string, over map[string]string) []string {
@@ -263,10 +297,17 @@ func mergeEnv(base []string, over map[string]string) []string {
 	return out
 }
 
-// secretRe finds what looks like a secret in a command line (a value after
-// token=, password: …, a bearer token, or an Anthropic or RCB key), so the
-// log keeps only its name.
-var secretRe = regexp.MustCompile(`(?i)((?:token|secret|passw(?:or)?d|api[_-]?key|authorization)["']?\s*[=:]\s*["']?(?:bearer\s+)?|bearer\s+|\b(?:sk-ant-|rcc[a-z]_))[^\s"'⏎]+`)
+// secretRe finds what looks like a secret in a command line, so the log keeps
+// only what comes before it: a value after token=, SECRET_KEY=, --password or
+// Bearer; curl -u's password; a key by its well-known prefix.
+var secretRe = regexp.MustCompile(`(?i)(` +
+	`(?:token|secret|passw(?:or)?d|api[_-]?key|authorization)[\w-]*["']?\s*[=:]\s*["']?(?:bearer\s+)?|bearer\s+|` +
+	`--?(?:password|passwd|token|secret|api-key)\s+["']?|` +
+	`\bcurl\s(?:[^|;&]*?\s)?(?:-u|--user)[\s=]*["']?[^\s:"']+:|` +
+	`\b(?:sk-ant-|rcc[a-z]_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-))[^\s"'⏎]+`)
+
+// urlPassRe finds the password in https://user:password@host.
+var urlPassRe = regexp.MustCompile(`(://[^\s/:@]*:)[^\s/@]+@`)
 
 func summarize(s string) string {
 	// Show just the user's command, not Claude's setup preamble.
@@ -274,7 +315,7 @@ func summarize(s string) string {
 		s = s[i+5:]
 	}
 	s = strings.ReplaceAll(s, "\n", "⏎")
-	s = secretRe.ReplaceAllString(s, "${1}…")
+	s = urlPassRe.ReplaceAllString(secretRe.ReplaceAllString(s, "${1}…"), "${1}…@")
 	if len(s) > 160 {
 		s = s[:160] + "…"
 	}

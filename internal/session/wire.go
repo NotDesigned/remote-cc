@@ -31,9 +31,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -99,21 +96,6 @@ type Open struct {
 	// Files are written into the session's directory (name → contents)
 	// before Claude Code starts: the copies of files its arguments name.
 	Files map[string][]byte `json:"files,omitempty"`
-}
-
-// loopbackRe finds a loopback address with its port (remapPorts).
-var loopbackRe = regexp.MustCompile(`(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)`)
-
-// remapPorts changes the loopback ports in s that m maps.
-func remapPorts(s string, m map[int]int) string {
-	return loopbackRe.ReplaceAllStringFunc(s, func(hp string) string {
-		sub := loopbackRe.FindStringSubmatch(hp)
-		p, _ := strconv.Atoi(sub[2])
-		if q, ok := m[p]; ok && q != p {
-			return sub[1] + ":" + strconv.Itoa(q)
-		}
-		return hp
-	})
 }
 
 type Size struct {
@@ -205,15 +187,6 @@ func PassEnv(environ []string, claude, auth bool) map[string]string {
 // SSEPortEnv is the port of the editor whose terminal runs claude. rcc
 // passes it on only when it forwards that port (not as a ClaudeVar).
 const SSEPortEnv = "CLAUDE_CODE_SSE_PORT"
-
-// passable: the daemon takes these from rcc (whatever rcc sends, it never
-// takes the rest).
-func passable(k string) bool {
-	if slices.Contains(TerminalEnv, k) || slices.Contains(AuthEnv, k) || k == SSEPortEnv {
-		return true
-	}
-	return ClaudeVar(k)
-}
 
 // DefaultGrace is how long the daemon keeps a session without a connection.
 const DefaultGrace = 10 * time.Minute

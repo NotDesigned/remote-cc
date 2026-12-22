@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"io"
 	"net"
 	"sync"
@@ -269,5 +270,46 @@ func TestDefaultDeadAfter(t *testing.T) {
 	// Long enough to sit out a lossy link's TCP stalls.
 	if c := New(Options{}); c.opt.DeadAfter != DefaultDeadAfter || DefaultDeadAfter < 30*time.Second {
 		t.Fatalf("DeadAfter %v", c.opt.DeadAfter)
+	}
+}
+
+// Two transports at once: one that attached meanwhile, brought data and
+// died leaves the other's handshake stale. Going on with it would deliver
+// that data twice.
+func TestAttachStaleHandshake(t *testing.T) {
+	c := New(Options{})
+	defer c.Close()
+	// The other side of each transport, by hand.
+	slowUs, slowPeer := net.Pipe()
+	attached := make(chan error, 1)
+	go func() {
+		_, err := c.Attach(slowUs)
+		attached <- err
+	}()
+	if _, p, err := readFrame(slowPeer, nil); err != nil || binary.BigEndian.Uint64(p) != 0 {
+		t.Fatal(p, err)
+	}
+	us, peer := net.Pipe()
+	go func() {
+		readFrame(peer, nil)
+		writeFrame(peer, fResume, u64(0))
+		writeFrame(peer, fData, []byte("hello"))
+	}()
+	done, err := c.Attach(us)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 16)
+	if n, _ := c.Read(buf); string(buf[:n]) != "hello" {
+		t.Fatalf("read %q", buf[:n])
+	}
+	peer.Close()
+	<-done
+	go func() { // it was told 0 bytes arrived, and sends them again
+		writeFrame(slowPeer, fResume, u64(0))
+		writeFrame(slowPeer, fData, []byte("hello"))
+	}()
+	if err := <-attached; err == nil {
+		t.Error("attached with a stale count of received bytes")
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"remote-cc/internal/atomicfile"
+	"remote-cc/internal/remote"
 )
 
 // Link is what `rcb login` stores on this machine.
@@ -82,8 +83,10 @@ func linkPath() (string, error) {
 	return filepath.Join(dir, "rcc", "rcb.json"), nil
 }
 
-// errNotLinked means `rcb login` has not been run on this machine.
-var errNotLinked = errors.New("this machine is not linked to remote-claude-browser; run: rcb login URL")
+// NotLinked: rcb login has not been run on this computer.
+func NotLinked() error {
+	return fmt.Errorf("this computer is not linked to remote-claude-browser; run: %s rcb login URL", remote.Prog)
+}
 
 // Load reads the stored link.
 func Load() (Link, error) {
@@ -93,17 +96,17 @@ func Load() (Link, error) {
 	}
 	b, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
-		return Link{}, errNotLinked
+		return Link{}, NotLinked()
 	}
 	if err != nil {
 		return Link{}, err
 	}
 	var l Link
 	if err := json.Unmarshal(b, &l); err != nil || l.URL == "" || l.Token == "" {
-		return Link{}, fmt.Errorf("%s is damaged; run rcb login again", p)
+		return Link{}, fmt.Errorf("%s is damaged; run: %s rcb login URL", p, remote.Prog)
 	}
 	if _, err := NormalizeURL(l.URL); err != nil {
-		return Link{}, fmt.Errorf("%v; run rcb login again with the https:// address", err)
+		return Link{}, fmt.Errorf("%w; run: %s rcb login https://…", err, remote.Prog)
 	}
 	return l, nil
 }
@@ -182,7 +185,7 @@ func Profiles(l Link) ([]Profile, error) {
 	status, err := call(l.URL, l.Token, "GET", "/api/remote-cc/v1/profiles", nil, &body)
 	switch {
 	case status == http.StatusUnauthorized:
-		return nil, errors.New("remote-claude-browser rejected the token (revoked, or its user is disabled); run rcb login again")
+		return nil, fmt.Errorf("remote-claude-browser rejected the token (revoked, or its user is disabled); run: %s rcb login URL", remote.Prog)
 	case status != 0 && status != http.StatusOK:
 		return nil, fmt.Errorf("remote-claude-browser answered HTTP %d", status)
 	case err != nil: // unreachable, or a 200 that is no JSON
@@ -249,10 +252,11 @@ func Find(ps []Profile, sel string) (Profile, error) {
 			return Profile{}, &AmbiguousError{Sel: sel, Candidates: m}
 		}
 	}
-	return Profile{}, fmt.Errorf("no profile %q; yours are:\n%s", sel, list(ps))
+	return Profile{}, fmt.Errorf("no profile %q; yours are:\n%s", sel, List(ps))
 }
 
-func list(ps []Profile) string {
+// List numbers profiles, one per line, for a choice among them.
+func List(ps []Profile) string {
 	var b strings.Builder
 	for i, p := range ps {
 		node := "no node"
@@ -271,5 +275,5 @@ type AmbiguousError struct {
 }
 
 func (e *AmbiguousError) Error() string {
-	return fmt.Sprintf("%q matches several profiles; use the id:\n%s", e.Sel, list(e.Candidates))
+	return fmt.Sprintf("%q matches several profiles; use the ID:\n%s", e.Sel, List(e.Candidates))
 }

@@ -110,6 +110,17 @@ func TestPipeModeSignal(t *testing.T) {
 	}
 }
 
+// A signal gets past input Claude Code does not read.
+func TestPipeModeSignalPastUnreadInput(t *testing.T) {
+	sigs := make(chan string, 1)
+	time.AfterFunc(500*time.Millisecond, func() { sigs <- "TERM" })
+	_, _, code := pipeRun(t, `trap 'exit 7' TERM; while :; do sleep 0.05; done`,
+		bytes.NewReader(make([]byte, 1<<20)), false, sigs, nil)
+	if code != 7 {
+		t.Errorf("code %d, want 7", code)
+	}
+}
+
 // Pipe mode survives a dropped connection like the terminal does.
 func TestPipeModeSurvivesDrop(t *testing.T) {
 	r, w := io.Pipe()

@@ -3,9 +3,11 @@
 package session
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -75,11 +77,9 @@ func (e *mountEnv) mount(homeCfg, checks string) (out, msgs string) {
 	e.t.Helper()
 	e.write(e.bin+"/sshfs", "#!/bin/sh\nset -e\n"+checks+"\n")
 	os.Chmod(e.bin+"/sshfs", 0o755)
-	root := filepath.Join(e.dir, "proj")
-	cmd := exec.Command("unshare", "-rm", "--propagation", "private", "sh", "-c", mountScript, "sh",
-		root, "opts", e.prof, e.acct, homeCfg, e.def, e.shared, filepath.Join(e.dir, "run", "ide"),
-		filepath.Join(e.dir, "run", "notes.md"), filepath.Join(e.dir, "managed"))
-	cmd.Env = append(e.env(), "ACCT="+e.acct)
+	cmd := daemonConfig{Run: filepath.Join(e.dir, "run"), Root: filepath.Join(e.dir, "proj"), Prof: e.prof, Cfg: e.acct,
+		HomeCfg: homeCfg, DefCfg: e.def, Shared: e.shared, Managed: filepath.Join(e.dir, "managed")}.mountCmd("-r")
+	cmd.Env = append(append(cmd.Env, e.env()...), "ACCT="+e.acct)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
@@ -223,6 +223,29 @@ func TestMountWithoutProfile(t *testing.T) {
 	out, msgs := e.mount(e.def, `cat "$HOME/.claude/settings.json"`)
 	if out != "shared-settings" {
 		t.Fatalf("%q, messages: %s", out, msgs)
+	}
+}
+
+// mount.sh and mountCmd name the same parameters: the script does not start
+// without one of them.
+func TestMountParameters(t *testing.T) {
+	cmd := daemonConfig{Run: "/r", Root: "/p", Cfg: "/c", Managed: "/m"}.mountCmd()
+	set := map[string]bool{}
+	for _, kv := range cmd.Env[len(os.Environ()):] {
+		k, _, _ := strings.Cut(kv, "=")
+		set[k] = true
+	}
+	declared := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^: "\$\{([A-Z_]+):?\?\}"`).FindAllStringSubmatch(mountScript, -1) {
+		declared[m[1]] = true
+	}
+	if len(declared) == 0 || !maps.Equal(set, declared) {
+		t.Errorf("mountCmd sets %v, mount.sh takes %v", set, declared)
+	}
+	for _, m := range regexp.MustCompile(`\$\{?([A-Z_]+)`).FindAllStringSubmatch(mountScript, -1) {
+		if !declared[m[1]] {
+			t.Errorf("mount.sh uses $%s without declaring it", m[1])
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"remote-cc/internal/client"
 )
@@ -55,7 +56,9 @@ func TestOwnOptionsOnly(t *testing.T) {
 	for _, tc := range []struct{ args, line []string }{
 		{[]string{"server", "remove"}, []string{"--install-docker", "h"}},
 		{[]string{"server", "user", "list"}, []string{"--key", "k", "h"}},
-		{[]string{"device", "list"}, []string{"-p", "2222", "h"}}, // device commands use the ssh alias only
+		{[]string{"server", "user", "list"}, []string{"--image", "i", "h"}}, // would do nothing
+		{[]string{"server", "update"}, []string{"--data", "/d", "h"}},       // the server knows it
+		{[]string{"device", "list"}, []string{"-p", "2222", "h"}},           // device commands use the ssh alias only
 		{[]string{"device", "join"}, []string{"-v", "x"}},
 		{[]string{"version"}, []string{"--bogus"}},
 	} {
@@ -103,27 +106,59 @@ func TestLookup(t *testing.T) {
 	}
 }
 
-// The table is consistent: options are declared, names are unique, and the
-// synopsis or help mentions every option a command takes.
+// The table is consistent: names are unique, and the help says what every
+// argument and option is.
 func TestCommandTable(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range commands {
-		for _, n := range []string{c.name} {
-			if seen[n] {
-				t.Errorf("command %q twice", n)
-			}
-			seen[n] = true
+		if seen[c.name] {
+			t.Errorf("command %q twice", c.name)
 		}
+		seen[c.name] = true
 		if c.run == nil {
 			t.Errorf("%q has no run", c.name)
 		}
-		for _, f := range c.flags {
-			if flagKinds[f] == 0 {
-				t.Errorf("%q: undeclared option %s", c.name, f)
+		if c.group == "" {
+			continue // not in the help
+		}
+		if c.summary == "" {
+			t.Errorf("%q has no summary", c.name)
+		}
+		known := map[string]bool{}
+		for _, d := range c.help {
+			known[d.name] = true
+		}
+		opts := map[string]bool{}
+		for _, o := range c.opts {
+			if opts[o.name] || o.help == "" {
+				t.Errorf("%q: option %s twice, or without help", c.name, o.name)
 			}
-			if !regexp.MustCompile(regexp.QuoteMeta(f) + `([^a-z-]|$)`).MatchString(c.args + "\n" + c.help) {
-				t.Errorf("%q: %s is not in its synopsis or help", c.name, f)
+			opts[o.name] = true
+			if strings.Contains(c.args, o.name+" "+o.arg) {
+				known[o.arg] = true
 			}
+		}
+		for _, w := range regexp.MustCompile(`[A-Z][A-Z-]+`).FindAllString(c.args, -1) {
+			if !known[w] {
+				t.Errorf("%q: the help does not say what %s is", c.name, w)
+			}
+		}
+	}
+}
+
+// The help fits a terminal: no line wraps, and nothing starts with a space
+// too many or too few.
+func TestHelpLayout(t *testing.T) {
+	var all strings.Builder
+	usage(&all)
+	for _, c := range commands {
+		if c.group != "" {
+			commandHelp(&all, c)
+		}
+	}
+	for _, l := range strings.Split(all.String(), "\n") {
+		if n := utf8.RuneCountInString(l); n > 120 || strings.TrimRight(l, " ") != l {
+			t.Errorf("%d characters, or trailing space: %q", n, l)
 		}
 	}
 }
@@ -142,7 +177,9 @@ func TestHelpNamesEnv(t *testing.T) {
 	}
 	inHelp := map[string]bool{}
 	for _, c := range commands {
-		for _, v := range regexp.MustCompile(`\bRCC_[A-Z0-9_]*[A-Z0-9]\b`).FindAllString(c.help, -1) {
+		var help strings.Builder
+		commandHelp(&help, c)
+		for _, v := range regexp.MustCompile(`\bRCC_[A-Z0-9_]*[A-Z0-9]\b`).FindAllString(help.String(), -1) {
 			inHelp[v] = true
 			if !read[v] {
 				t.Errorf("%q: help names %s, which the CLI does not read", c.name, v)

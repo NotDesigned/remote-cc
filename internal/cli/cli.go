@@ -13,10 +13,8 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -30,142 +28,29 @@ import (
 // command is one entry of the command table.
 type command struct {
 	name    string // "server user add"; "" is the session
-	args    string // synopsis after the name
-	summary string
-	group   string   // heading in the help listing; "" = hidden
-	help    string   // extra text for `rcc help CMD` (option notes)
-	ssh     bool     // takes ssh options (-p -i -J -o -F -l -4 -6 -A -C -q) and -v…
-	flags   []string // its own options, each declared in flagKinds
-	nargs   [2]int   // positional arguments: min, max (-1: any)
-	noJob   bool     // does not tie child processes to rcc (shim, version, help)
-	raw     bool     // arguments are not rcc's to parse: all of them are positional
-	short   string   // args in the overview, when leaving out the options is not enough
+	args    string // what follows the name, without the options
+	summary string // what it does, for the listing
+	group   string // heading in the help listing; "" = hidden
+	help    []def  // what args and the like mean
+	opts    []option
+	env     []def  // variables it reads
+	ssh     bool   // takes ssh options (sshOptions)
+	nargs   [2]int // positional arguments: min, max (-1: any)
+	noJob   bool   // does not tie child processes to rcc (shim, version, help)
+	raw     bool   // arguments are not rcc's to parse: all of them are positional
 	run     func(*invocation) int
 }
 
-// synopsis is "rcc NAME ARGS".
-func (c *command) synopsis() string {
-	s := remote.Prog
-	if c.name != "" {
-		s += " " + c.name
-	}
-	if c.args != "" {
-		s += " " + c.args
-	}
-	return s
+// option is one of a command's options.
+type option struct {
+	name string
+	arg  string // its value's name; "" takes none
+	help string
+	many bool // may be given again: all values count
 }
 
-// invocation is a parsed command line.
-type invocation struct {
-	cmd     *command
-	target  remote.Target // ssh options and -v (Dest left for the command)
-	pos     []string      // positional arguments
-	after   []string      // everything after "--"
-	str     map[string]string
-	list    map[string][]string
-	on      map[string]bool
-	version string // rcc's own
-}
-
-func (in *invocation) s(name string) string   { return in.str[name] }
-func (in *invocation) b(name string) bool     { return in.on[name] }
-func (in *invocation) l(name string) []string { return in.list[name] }
-
-type flagKind int
-
-const (
-	strFlag flagKind = iota + 1
-	boolFlag
-	listFlag // repeatable, takes a value each time
-)
-
-// flagKinds declares every command option. A command lists the ones it takes.
-var flagKinds = map[string]flagKind{
-	// sessions and accounts
-	"--account": strFlag, "--profile": strFlag, "--claude": strFlag, "--rcb": strFlag,
-	"--no-prompt": boolFlag, "--no-is-sandbox": boolFlag, "--remote-git": boolFlag, "--clear": boolFlag,
-	// this machine
-	"--alias": strFlag, "--ttl": strFlag, "--version": strFlag, "--check": boolFlag, "--dir": strFlag,
-	// servers
-	"--install-dir": strFlag, "--data": strFlag, "--image": strFlag, "--public-host": strFlag, "--name": strFlag,
-	"--user": strFlag, "--port": strFlag, "--bind": strFlag, "--forget": strFlag, "--key": listFlag,
-	"--install-docker": boolFlag, "--purge": boolFlag, "--force": boolFlag, "--all": boolFlag,
-	// serve
-	"--listen": strFlag, "--token": strFlag, "--shell": strFlag, "-q": boolFlag,
-}
-
-// sshValue and sshBool are the ssh options a remote command passes through.
-var (
-	sshValue = map[string]bool{"-p": true, "-i": true, "-J": true, "-o": true, "-F": true, "-l": true}
-	sshBool  = map[string]bool{"-4": true, "-6": true, "-A": true, "-C": true, "-q": true}
-)
-
-// errHelp is parse's answer to -h / --help.
-var errHelp = errors.New("help requested")
-
-// parse splits args into ssh options (and -v…) when the command takes them,
-// the command's own options, positional arguments, and everything after
-// "--". Options and positional arguments may be mixed.
-func parse(c *command, args []string) (*invocation, error) {
-	in := &invocation{cmd: c, str: map[string]string{}, list: map[string][]string{}, on: map[string]bool{}}
-	own := map[string]bool{}
-	for _, f := range c.flags {
-		own[f] = true
-	}
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		value := func() (string, error) {
-			if i+1 >= len(args) {
-				return "", fmt.Errorf("%s needs a value", a)
-			}
-			i++
-			return args[i], nil
-		}
-		switch {
-		case a == "--":
-			in.after = args[i+1:]
-			return in, nil
-		case a == "-h" || a == "--help":
-			return in, errHelp
-		case own[a]: // before the ssh options: serve's -q is its own
-			switch flagKinds[a] {
-			case boolFlag:
-				in.on[a] = true
-			case strFlag:
-				v, err := value()
-				if err != nil {
-					return nil, err
-				}
-				in.str[a] = v
-			case listFlag:
-				v, err := value()
-				if err != nil {
-					return nil, err
-				}
-				in.list[a] = append(in.list[a], v)
-			}
-		case c.ssh && len(a) >= 2 && a[0] == '-' && strings.Trim(a[1:], "v") == "":
-			// -v: rcc verbose; each extra v raises ssh's log level.
-			in.target.Verbose = true
-			if n := min(3, len(a)-2); n > 0 {
-				in.target.Args = append(in.target.Args, "-o", fmt.Sprintf("LogLevel=DEBUG%d", n))
-			}
-		case c.ssh && sshValue[a]:
-			v, err := value()
-			if err != nil {
-				return nil, err
-			}
-			in.target.Args = append(in.target.Args, a, v)
-		case c.ssh && sshBool[a]:
-			in.target.Args = append(in.target.Args, a)
-		case strings.HasPrefix(a, "-") && len(a) > 1:
-			return nil, fmt.Errorf("unknown option %s", a)
-		default:
-			in.pos = append(in.pos, a)
-		}
-	}
-	return in, nil
-}
+// def is a word of the help and what it means.
+type def struct{ name, text string }
 
 var commands []*command
 
@@ -180,166 +65,150 @@ var renamed = map[string]string{
 
 func init() { commands = commandTable() }
 
-// The two kinds of host a command names.
-const (
-	// hostHelp: what session, account and device commands connect to.
-	hostHelp = "HOST is your container: the ssh alias that server setup or device join made (e.g. myserver-cc)."
-	// serverHelp: what server and user commands connect to.
-	serverHelp = "SERVER is the Docker host itself, over ssh as root or a sudo user (e.g. root@myserver).\n" +
-		"server options: --install-dir DIR --data DIR --image IMG --public-host NAME --name INSTANCE"
-	profileHelp = "\nPROFILE: its number in rcb profiles, its ID, name or Claude email, or any part of them\n" +
-		"that only one profile has."
-	sshHelp = "ssh options: -p PORT -i KEY -J JUMP -o OPT -F CONFIG -l USER -4 -6 -A -C -q;\n" +
-		"-v, -vv, -vvv, -vvvv: verbose; extra v's make ssh verbose too"
-	// accountEnv: the commands that pick a Claude account (pinAccount).
-	accountEnv = "RCC_ACCOUNT=NAME: the default --account (does not apply with --rcb)."
-	repoEnv    = "RCC_REPO=owner/name: releases from a fork."
-)
-
 // commandTable is every command, in help order. The session (no name) comes
 // first.
 func commandTable() []*command {
 	const (
 		gSession = "Claude Code in your container (HOST), working on a directory here"
-		gLocal   = "your container (HOST) and this machine"
-		gRCB     = "remote-claude-browser (as one of its browser profiles)"
+		gLocal   = "your container (HOST) and this computer"
+		gRCB     = "remote-claude-browser: Claude Code as one of its browser profiles"
 		gServer  = "administration (SERVER: the Docker host, as root or with sudo)"
 		gDebug   = "debugging"
 	)
-	srvOpts := []string{"--install-dir", "--data", "--image", "--public-host", "--name"}
-	srv := func(own ...string) []string { return append(own, srvOpts...) }
-	const rcbHost = "\nHOST may be left out with --rcb (the server set for this directory, or the only one), or in a\n" +
-		"directory set up with rcb use (its profile and server)." + profileHelp
-	account := func(action, args, summary string, flags ...string) *command {
-		return &command{name: "account " + action, args: args, group: gLocal, ssh: true,
-			summary: summary, help: hostHelp + rcbHost + "\n--claude PATH: claude in the container.\n" + accountEnv + "\n" + sshHelp,
-			flags: append([]string{"--account", "--claude", "--rcb"}, flags...), nargs: [2]int{0, 1}, run: runAccount(action)}
+	var (
+		host    = def{"HOST", "your container: a name from host list (server setup and device join add them)"}
+		noHost  = def{"HOST", "your container: a name from host list; default: the one set for this directory\n(host use, rcb use), or with --rcb the only one"}
+		dir     = def{"DIR", "the project directory here (default: this one)"}
+		profile = def{"PROFILE", "a number from rcb profiles, or an ID, name or email, or any part that only one has"}
+		server  = def{"SERVER", "the Docker host, over ssh as root or a sudo user (e.g. root@myserver)"}
+		user    = def{"NAME", "the user"}
+
+		account    = option{name: "--account", arg: "NAME", help: "the Claude account (default: this computer's own; \"default\": the container's)"}
+		rcb        = option{name: "--rcb", arg: "PROFILE", help: "run as this browser profile: its Claude account, through its proxy node"}
+		claude     = option{name: "--claude", arg: "PATH", help: "claude in the container (default: found there)"}
+		alias      = option{name: "--alias", arg: "NAME", help: "the HOST name for it here (default: <server>-cc)"}
+		userAlias  = option{name: "--alias", arg: "NAME", help: "the HOST name on the user's computer (default: <server>-cc)"}
+		key        = option{name: "--key", arg: "FILE.pub", help: "a public key that may connect (may be repeated)", many: true}
+		bind       = option{name: "--bind", arg: "ADDR", help: "the address the gateway listens on (default, on a new server: all)"}
+		port       = option{name: "--port", arg: "PORT", help: "the gateway's port (default, on a new server: 2222)"}
+		docker     = option{name: "--install-docker", help: "install Docker if it is missing"}
+		force      = option{name: "--force", help: "even if sessions are running: they end"}
+		installDir = option{name: "--install-dir", arg: "DIR", help: "where it is installed there (default: /opt/remote-cc)"}
+		data       = option{name: "--data", arg: "DIR", help: "where it keeps its data (default, on a new server: /var/lib/remote-cc)"}
+		image      = option{name: "--image", arg: "IMAGE", help: "the container image (default: the published one)"}
+		publicHost = option{name: "--public-host", arg: "NAME", help: "the address users connect to (default: SERVER's)"}
+		instance   = option{name: "--name", arg: "INSTANCE", help: "tells servers on one host apart (default, on a new server: remote-cc)"}
+		accountEnv = def{"RCC_ACCOUNT=NAME", "the default --account (not with --rcb)"}
+		repoEnv    = def{"RCC_REPO=OWNER/NAME", "releases from a fork"}
+	)
+	accountCmd := func(action, summary string, own ...option) *command {
+		return &command{name: "account " + action, args: "[HOST]", group: gLocal, ssh: true, summary: summary,
+			help: []def{noHost, profile}, opts: append([]option{account, rcb, claude}, own...), env: []def{accountEnv},
+			nargs: [2]int{0, 1}, run: runAccount(action)}
 	}
-	const acctArgs = "[--account NAME | --rcb PROFILE] HOST"
 	return []*command{
-		{name: "", args: "[options] HOST [DIR] [-- CLAUDE-ARGS...]", group: gSession, ssh: true,
-			summary: "Claude Code in HOST, working on DIR (default .) here",
-			help: hostHelp + `
-options:
-  --account NAME         Claude login: default this machine's own; "default" = shared
-  --profile NAME         history: default this machine's own; "none" = the account's
-  --rcb PROFILE          run as a remote-claude-browser profile: its Claude account,
-                         all traffic through its proxy node (needs rcb login, server egress)
-  --claude PATH  --no-prompt  --no-is-sandbox
-  --remote-git           Claude Code's own git calls (status, --worktree, …) run
-                         in the container instead of here
-Arguments after -- go to claude.
-With no HOST, the profile and server set for this directory (rcb use) apply.
-environment:
-  RCC_ACCOUNT=NAME       the default --account (does not apply with --rcb)
-  RCC_PROMPT=0           same as --no-prompt
-  RCC_SHELL=PATH         the bash that runs commands here
-` + strings.TrimPrefix(profileHelp, "\n") + "\n" + sshHelp,
-			flags: []string{"--claude", "--profile", "--account", "--rcb", "--no-prompt", "--no-is-sandbox", "--remote-git"},
+		{args: "[HOST [DIR]] [-- CLAUDE-ARGS...]", group: gSession, ssh: true, summary: "start Claude Code on DIR",
+			help: []def{noHost, dir, {"CLAUDE-ARGS", "go to claude"}, profile},
+			opts: []option{account,
+				{name: "--profile", arg: "NAME", help: "the history (default: this computer's own; \"none\": the account's)"},
+				rcb, claude,
+				{name: "--no-prompt", help: "do not tell Claude where its tools run"},
+				{name: "--no-is-sandbox", help: "do not set IS_SANDBOX=1 for claude, which runs as root"},
+				{name: "--remote-git", help: "run Claude Code's own git calls in the container"}},
+			env:   []def{accountEnv, {"RCC_PROMPT=0", "same as --no-prompt"}, {"RCC_SHELL=PATH", "the bash that runs commands here"}},
 			nargs: [2]int{0, 2}, run: runSession},
+		{name: "doctor", args: "[HOST [DIR]]", group: gSession, ssh: true, summary: "show where things run; check hooks and statusLine",
+			help: []def{noHost, {"DIR", "the project whose .claude/settings*.json are checked too (default: this directory)"}, profile},
+			opts: []option{account, rcb, claude}, env: []def{accountEnv}, nargs: [2]int{0, 2}, run: runDoctor},
 
-		{name: "doctor", args: "[--account NAME | --rcb PROFILE] HOST [DIR]", group: gSession, ssh: true,
-			summary: "where a session's parts run; hook and statusLine commands that name server paths",
-			help: hostHelp + rcbHost + "\nDIR (default .): the project whose .claude/settings*.json are checked too.\n" +
-				"--claude PATH: claude in the container.\n" + accountEnv + "\n" + sshHelp,
-			flags: []string{"--account", "--claude", "--rcb"}, nargs: [2]int{0, 2}, run: runDoctor},
-		{name: "host list", group: gLocal, summary: "the HOSTs on this computer (server setup and device join add them)",
-			help: hostHelp, nargs: [2]int{0, 0}, run: runHostList},
-		{name: "host use", args: "[--account NAME] [--profile NAME] HOST | --clear", short: "HOST | --clear", group: gLocal,
-			summary: "remember HOST for this directory; then just: rcc (and claude, see claude install)",
-			help: hostHelp + "\n--account NAME, --profile NAME: the Claude account and history for sessions here.\n" +
-				"--clear: forget what was set for this directory (with host use or rcb use).",
-			flags: []string{"--account", "--profile", "--clear"}, nargs: [2]int{0, 1}, run: runHostUse},
-		{name: "claude install", args: "[--dir DIR] [--force]", group: gLocal,
-			summary: "a claude command for programs that run claude (SDKs, editors, scripts)",
-			help: "DIR (default: rcc/bin in your data directory) gets a claude that is this program: " + standInMarker + ".\n" +
-				"In a directory set up with host use or rcb use it runs Claude Code in that container, its\n" +
-				"arguments, input and output as they are; elsewhere it runs the local claude.\n" +
-				"--force: replace a claude in DIR that is not remote-cc.\n" +
-				"environment of that claude:\n" +
-				"  RCC_HOST=HOST          use HOST (local: the local claude) whatever the directory\n" +
-				"  RCC_RCB=PROFILE, RCC_ACCOUNT=NAME, RCC_PROFILE=NAME   --rcb, --account, --profile\n" +
-				"  RCC_PROMPT=0           no remote-cc system prompt\n" +
-				"  RCC_FORWARD_AUTH=1     pass on ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL and the like (not with RCB)\n" +
-				"  RCC_HISTORY_MIRROR=1   copy the conversation's transcript to ~/.claude here afterwards\n" +
-				"  RCC_REAL_CLAUDE=PATH   the local claude\n" +
-				"  RCC_VERBOSE=1          like -v",
-			flags: []string{"--dir", "--force"}, nargs: [2]int{0, 0}, run: runClaudeInstall},
-		account("login", acctArgs, "sign in to Claude, for one account"),
-		account("logout", acctArgs, "sign out"),
-		account("status", acctArgs, "the account's login state"),
-		account("setup-token", acctArgs, "make a long-lived token (then: account token)"),
-		account("token", "[--account NAME | --rcb PROFILE] [--clear] HOST", "store a setup-token for an account (--clear: remove it)", "--clear"),
-		{name: "account list", args: "HOST", group: gLocal, ssh: true, summary: "every account and its login state",
-			help: hostHelp + "\n--claude PATH: claude in the container.\n" + sshHelp, flags: []string{"--claude"}, nargs: [2]int{1, 1}, run: runAccount("accounts")},
-		{name: "device join", args: "[--alias NAME] INVITE", group: gLocal, summary: "enroll this machine with an invite (sets up HOST)",
-			help: "--alias NAME: the HOST name to give it (default: from the invite).", flags: []string{"--alias"}, nargs: [2]int{1, 1}, run: runJoin},
-		{name: "device invite", args: "[--ttl 24h] HOST", group: gLocal, summary: "invite another machine of yours", help: hostHelp,
-			flags: []string{"--ttl"}, nargs: [2]int{1, 1}, run: runDeviceInvite},
-		{name: "device list", args: "HOST", group: gLocal, summary: "your devices and pending invites", help: hostHelp,
+		{name: "host list", group: gLocal, summary: "list the HOSTs on this computer", run: runHostList},
+		{name: "host use", args: "HOST | --clear", group: gLocal, summary: "set the HOST for this directory",
+			help: []def{host},
+			opts: []option{{name: "--account", arg: "NAME", help: "the Claude account for sessions here"},
+				{name: "--profile", arg: "NAME", help: "the history for sessions here"},
+				{name: "--clear", help: "forget what host use or rcb use set for this directory"}},
+			nargs: [2]int{0, 1}, run: runHostUse},
+		{name: "claude install", group: gLocal, summary: "install a claude for SDKs, editors and scripts",
+			help: []def{{"claude", standInMarker + ": in a directory set with host use or rcb use,\nit runs Claude Code in that container; elsewhere the local claude"}},
+			opts: []option{{name: "--dir", arg: "DIR", help: "where to put it (default: rcc/bin in your data directory)"},
+				{name: "--force", help: "replace a claude in DIR that is not remote-cc"}},
+			env: []def{{"RCC_HOST=HOST", "use HOST in every directory (\"local\": the local claude)"},
+				{"RCC_RCB=PROFILE", "like --rcb"}, {"RCC_ACCOUNT=NAME", "like --account"}, {"RCC_PROFILE=NAME", "like --profile"},
+				{"RCC_PROMPT=0", "like --no-prompt"}, {"RCC_VERBOSE=1", "like -v"},
+				{"RCC_FORWARD_AUTH=1", "pass on ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL and the like (not with RCC_RCB)"},
+				{"RCC_HISTORY_MIRROR=1", "copy the conversation's transcript to ~/.claude here afterwards"},
+				{"RCC_REAL_CLAUDE=PATH", "the local claude"}},
+			run: runClaudeInstall},
+		accountCmd("login", "sign in to Claude"),
+		accountCmd("logout", "sign out"),
+		accountCmd("status", "show the account's login state"),
+		accountCmd("setup-token", "create a long-lived token"),
+		accountCmd("token", "store that token for the account", option{name: "--clear", help: "remove the stored token"}),
+		{name: "account list", args: "HOST", group: gLocal, ssh: true, summary: "list the accounts and their login state",
+			help: []def{host}, opts: []option{claude}, nargs: [2]int{1, 1}, run: runAccount("accounts")},
+		{name: "device join", args: "INVITE", group: gLocal, summary: "connect this computer with an invite",
+			help: []def{{"INVITE", "from device invite, or from the server's admin"}},
+			opts: []option{{name: "--alias", arg: "NAME", help: "the HOST name for it here (default: the invite's)"}}, nargs: [2]int{1, 1}, run: runJoin},
+		{name: "device invite", args: "HOST", group: gLocal, summary: "invite another computer of yours", help: []def{host},
+			opts: []option{{name: "--ttl", arg: "TIME", help: "how long the invite is valid (default: 24h; at most 168h)"}}, nargs: [2]int{1, 1}, run: runDeviceInvite},
+		{name: "device list", args: "HOST", group: gLocal, summary: "list your devices and open invites", help: []def{host},
 			nargs: [2]int{1, 1}, run: runDeviceList},
-		{name: "device remove", args: "[--force] HOST DEVICE", group: gLocal, summary: "remove a device (key comment or fingerprint)", help: hostHelp,
-			flags: []string{"--force"}, nargs: [2]int{2, 2}, run: runDeviceRemove},
-		{name: "update", args: "[--check] [--force] [--version vX.Y.Z]", group: gLocal, summary: "replace this program with a release",
-			help: repoEnv, flags: []string{"--check", "--force", "--version"}, nargs: [2]int{0, 0}, run: runUpdate},
-		{name: "version", args: "[--check]", group: gLocal, summary: "this program's version (--check: and the latest)",
-			help: repoEnv, flags: []string{"--check"}, nargs: [2]int{0, 0}, noJob: true, run: runVersion},
+		{name: "device remove", args: "HOST DEVICE", group: gLocal, summary: "remove a device or an invite",
+			help: []def{host, {"DEVICE", "its name or fingerprint in device list"}},
+			opts: []option{{name: "--force", help: "even if it is this computer"}}, nargs: [2]int{2, 2}, run: runDeviceRemove},
+		{name: "update", group: gLocal, summary: "update this program",
+			opts: []option{{name: "--check", help: "only show the versions"}, {name: "--force", help: "install it even if it is not newer"},
+				{name: "--version", arg: "VERSION", help: "this release instead of the latest"}},
+			env: []def{repoEnv}, run: runUpdate},
+		{name: "version", group: gLocal, summary: "show this program's version",
+			opts: []option{{name: "--check", help: "and the latest release"}}, env: []def{repoEnv}, noJob: true, run: runVersion},
 
-		{name: "rcb login", args: "URL", group: gRCB, summary: "link this machine (approve it in the workbench)",
-			help: "RCC_RCB_TOKEN: use this client token instead of approving.", nargs: [2]int{1, 1}, run: runRCBLogin},
-		{name: "rcb profiles", group: gRCB, summary: "your browser profiles", nargs: [2]int{0, 0}, run: runRCBProfiles},
-		{name: "rcb use", args: "[PROFILE [HOST]]", group: gRCB, summary: "remember for this directory; then just: rcc",
-			help: hostHelp + profileHelp + "\nWithout PROFILE, rcc lists your profiles and asks.", nargs: [2]int{0, 2}, run: runRCBUse},
-		{name: "rcb logout", group: gRCB, summary: "forget the link", nargs: [2]int{0, 0}, run: runRCBLogout},
+		{name: "rcb login", args: "URL", group: gRCB, summary: "link this computer to it",
+			help: []def{{"URL", "its address; approve this computer there"}},
+			env:  []def{{"RCC_RCB_TOKEN=TOKEN", "use this client token instead of asking for approval"}}, nargs: [2]int{1, 1}, run: runRCBLogin},
+		{name: "rcb profiles", group: gRCB, summary: "list your browser profiles", run: runRCBProfiles},
+		{name: "rcb use", args: "[PROFILE [HOST]]", group: gRCB, summary: "set the profile for this directory",
+			help: []def{{"PROFILE", profile.text + "\n(default: asks)"}, host}, nargs: [2]int{0, 2}, run: runRCBUse},
+		{name: "rcb logout", group: gRCB, summary: "remove the link", run: runRCBLogout},
 
-		{name: "server setup", group: gServer, ssh: true,
-			args:    "[--user owner] [--alias NAME] [--port 2222] [--bind ADDR] [--key FILE.pub]... [--install-docker] [server options] SERVER",
-			summary: "install a server, you as its first user; set up HOST here", help: serverHelp + "\n--alias NAME: the HOST name for it here (default <server>-cc).",
-			flags: srv("--user", "--alias", "--port", "--bind", "--key", "--install-docker"), nargs: [2]int{1, 1}, run: runSetupServer},
-		{name: "server update", args: "[--force] [--image IMG] [server options] SERVER | --all [--force] [--image IMG]",
-			short: "SERVER | --all", group: gServer, help: serverHelp, ssh: true,
-			summary: "new server image; recreate what changed (--all: every server here)",
-			flags:   srv("--force", "--all"), nargs: [2]int{0, 1}, run: runUpdateServer},
-		{name: "server list", args: "[--forget SERVER [--install-dir DIR]]", group: gServer,
-			summary: "servers this machine administers",
-			help:    "--forget SERVER: drop a server from the list (with --install-dir DIR: only that install)",
-			flags:   []string{"--forget", "--install-dir"}, nargs: [2]int{0, 0}, run: runServers},
-		{name: "server remove", args: "[--purge] [server options] SERVER", group: gServer,
-			summary: "remove the containers (--purge: and the data)", help: serverHelp, ssh: true,
-			flags: srv("--purge"), nargs: [2]int{1, 1}, run: runRemoveServer},
-		{name: "server init", args: "[--port 2222] [--bind ADDR] [--install-docker] [server options] SERVER", group: gServer,
-			summary: "gateway only", help: serverHelp, ssh: true,
-			flags: srv("--port", "--bind", "--install-docker"), nargs: [2]int{1, 1}, run: runServerInit},
-		{name: "server migrate", args: "--user NAME [--alias NAME] [--force] [server options] SERVER", group: gServer,
-			summary: "convert a 0.3/0.4 single-container server", help: serverHelp, ssh: true,
-			flags: srv("--user", "--alias", "--force"), nargs: [2]int{1, 1}, run: runServerMigrate},
-		{name: "server egress", args: "--rcb URL [server options] SERVER", group: gServer,
-			summary: "egress host for --rcb sessions (an RCB admin approves it)", ssh: true,
-			help:  serverHelp + "\nRCC_EGRESS_TOKEN: use this host token instead of an admin's approval.",
-			flags: srv("--rcb"), nargs: [2]int{1, 1}, run: runServerEgress},
-		{name: "server user add", args: "[--key FILE.pub]... [--alias NAME] [server options] SERVER NAME", group: gServer,
-			summary: "add a user (no --key: prints an invite)", help: serverHelp, ssh: true,
-			flags: srv("--key", "--alias"), nargs: [2]int{2, 2}, run: runUserAdd},
-		{name: "server user invite", args: "[--ttl 168h] [--alias NAME] [server options] SERVER NAME", group: gServer,
-			summary: "a new invite for a user", help: serverHelp, ssh: true,
-			flags: srv("--ttl", "--alias"), nargs: [2]int{2, 2}, run: runUserInvite},
-		{name: "server user list", args: "[server options] SERVER", group: gServer, summary: "the users", help: serverHelp, ssh: true,
-			flags: srv(), nargs: [2]int{1, 1}, run: runUserList},
-		{name: "server user config", args: "[--alias NAME] [server options] SERVER NAME", group: gServer,
-			summary: "a user's ssh config", help: serverHelp, ssh: true,
-			flags: srv("--alias"), nargs: [2]int{2, 2}, run: runUserConfig},
-		{name: "server user rebuild", args: "[--force] [server options] SERVER NAME", group: gServer,
-			summary: "recreate a user's container (data, logins and keys kept)", help: serverHelp, ssh: true,
-			flags: srv("--force"), nargs: [2]int{2, 2}, run: runUserRebuild},
-		{name: "server user remove", args: "[--purge] [--force] [server options] SERVER NAME", group: gServer,
-			summary: "remove a user (--purge: and their data)", help: serverHelp, ssh: true,
-			flags: srv("--purge", "--force"), nargs: [2]int{2, 2}, run: runUserRemove},
+		{name: "server setup", args: "SERVER", group: gServer, ssh: true, summary: "install a server, with you as its first user",
+			help: []def{server}, opts: []option{{name: "--user", arg: "NAME", help: "your user name on it (default: owner)"}, alias, key, port, bind, docker, installDir, data, image, publicHost, instance},
+			nargs: [2]int{1, 1}, run: runSetupServer},
+		{name: "server update", args: "SERVER | --all", group: gServer, ssh: true, summary: "update a server to the current image",
+			help: []def{server}, opts: []option{{name: "--all", help: "every server in server list"}, force, installDir, {name: "--image", arg: "IMAGE", help: "the container image (default: the one it uses)"}}, nargs: [2]int{0, 1}, run: runUpdateServer},
+		{name: "server list", group: gServer, summary: "list the servers you administer from here",
+			opts: []option{{name: "--forget", arg: "SERVER", help: "drop SERVER from the list"},
+				{name: "--install-dir", arg: "DIR", help: "with --forget: only the one installed there"}}, run: runServers},
+		{name: "server remove", args: "SERVER", group: gServer, ssh: true, summary: "remove a server's containers",
+			help: []def{server}, opts: []option{{name: "--purge", help: "and its data"}, installDir, publicHost}, nargs: [2]int{1, 1}, run: runRemoveServer},
+		{name: "server init", args: "SERVER", group: gServer, ssh: true, summary: "install a server without users",
+			help: []def{server}, opts: []option{port, bind, docker, installDir, data, image, instance}, nargs: [2]int{1, 1}, run: runServerInit},
+		{name: "server migrate", args: "--user NAME SERVER", group: gServer, ssh: true, summary: "convert a single-container server (0.3, 0.4)",
+			help: []def{server}, opts: []option{{name: "--user", arg: "NAME", help: "the name its owner gets"}, alias, force, installDir, image, publicHost, instance}, nargs: [2]int{1, 1}, run: runServerMigrate},
+		{name: "server egress", args: "--rcb URL SERVER", group: gServer, ssh: true, summary: "install the egress host for --rcb sessions",
+			help: []def{server}, opts: []option{{name: "--rcb", arg: "URL", help: "your remote-claude-browser; one of its administrators approves"}, installDir, image, publicHost, instance},
+			env: []def{{"RCC_EGRESS_TOKEN=TOKEN", "use this host token instead of asking for approval"}}, nargs: [2]int{1, 1}, run: runServerEgress},
+		{name: "server user add", args: "SERVER NAME", group: gServer, ssh: true, summary: "add a user, and print an invite unless --key is given",
+			help: []def{server, user}, opts: []option{key, userAlias, installDir, publicHost}, nargs: [2]int{2, 2}, run: runUserAdd},
+		{name: "server user invite", args: "SERVER NAME", group: gServer, ssh: true, summary: "print a new invite for a user",
+			help: []def{server, user}, opts: []option{{name: "--ttl", arg: "TIME", help: "how long it is valid (default: 168h; at most 720h)"}, userAlias, installDir, publicHost},
+			nargs: [2]int{2, 2}, run: runUserInvite},
+		{name: "server user list", args: "SERVER", group: gServer, ssh: true, summary: "list the users",
+			help: []def{server}, opts: []option{installDir}, nargs: [2]int{1, 1}, run: runUserList},
+		{name: "server user config", args: "SERVER NAME", group: gServer, ssh: true, summary: "print a user's ssh config",
+			help: []def{server, user}, opts: []option{userAlias, installDir, publicHost}, nargs: [2]int{2, 2}, run: runUserConfig},
+		{name: "server user rebuild", args: "SERVER NAME", group: gServer, ssh: true, summary: "recreate a user's container (data and logins are kept)",
+			help: []def{server, user}, opts: []option{force, installDir}, nargs: [2]int{2, 2}, run: runUserRebuild},
+		{name: "server user remove", args: "SERVER NAME", group: gServer, ssh: true, summary: "remove a user",
+			help: []def{server, user}, opts: []option{{name: "--purge", help: "and their data"}, force, installDir}, nargs: [2]int{2, 2}, run: runUserRemove},
 
-		{name: "serve", args: "[--listen ADDR] [--token T] [--shell PATH] [-q]", group: gDebug,
-			summary: "the command agent alone", help: "--shell PATH: the bash that runs commands (default: RCC_SHELL, else found).",
-			flags: []string{"--listen", "--token", "--shell", "-q"}, nargs: [2]int{0, 0}, run: runServe},
+		{name: "serve", group: gDebug, summary: "run only the command agent",
+			opts: []option{{name: "--listen", arg: "ADDR", help: "where it listens (default: a free port on 127.0.0.1)"},
+				{name: "--token", arg: "TOKEN", help: "what clients must present (default: random)"},
+				{name: "--shell", arg: "PATH", help: "the bash that runs commands (default: RCC_SHELL, else found)"},
+				{name: "-q", help: "do not log commands"}}, run: runServe},
 		{name: "shim", args: "COMMAND", nargs: [2]int{0, -1}, noJob: true, raw: true,
-			run: func(in *invocation) int { return runShim(in.pos) }},
+			run: func(in *invocation) int { return shimcmd.Main(append([]string{"rcc-shim"}, in.pos...)) }},
 		{name: "help", args: "[COMMAND]", nargs: [2]int{0, -1}, noJob: true, run: runHelp},
 	}
 }
@@ -438,9 +307,13 @@ func dispatch(c *command, args []string, version string) int {
 		return 0
 	}
 	if err == nil && (len(in.pos) < c.nargs[0] || (c.nargs[1] >= 0 && len(in.pos) > c.nargs[1])) {
-		err = errors.New("wrong number of arguments")
-		if c.name == "" && len(in.pos) > c.nargs[1] {
+		switch {
+		case len(in.pos) < c.nargs[0]:
+			err = errors.New("an argument is missing")
+		case c.name == "":
 			err = fmt.Errorf("too many arguments (%q is not a command: %s help)", in.pos[0], remote.Prog)
+		default:
+			err = fmt.Errorf("unexpected argument %q", in.pos[c.nargs[1]])
 		}
 	}
 	if err != nil {
@@ -452,7 +325,7 @@ func dispatch(c *command, args []string, version string) int {
 
 // usageError reports a bad command line, with the command's synopsis.
 func usageError(c *command, err error) int {
-	fmt.Fprintf(os.Stderr, "rcc: %v\nusage: %s\n", err, c.synopsis())
+	fmt.Fprintf(os.Stderr, "rcc: %v\n%s\n", err, c.usageLine())
 	if c.name != "help" {
 		fmt.Fprintf(os.Stderr, "(more: %s)\n", strings.TrimSpace(remote.Prog+" help "+c.name))
 	}
@@ -473,123 +346,12 @@ func runErr(in *invocation, err error) int {
 	return fail(err)
 }
 
-// usage is the overview: every command with its positional arguments,
-// grouped. The options are in `rcc help COMMAND`.
-func usage(w io.Writer) {
-	var list []*command
-	for _, c := range commands {
-		if c.group != "" {
-			list = append(list, c)
-		}
-	}
-	fmt.Fprintln(w, "usage:")
-	width, group := listWidth(list), list[0].group
-	for _, c := range list {
-		if c.group != group {
-			fmt.Fprintf(w, "\n%s:\n", c.group)
-			group = c.group
-		}
-		fmt.Fprint(w, listLine(c, width))
-	}
-	fmt.Fprintf(w, "\noptions and details of one command: %s help COMMAND (e.g. %[1]s help server user add)\n", remote.Prog)
-}
-
-// groupUsage lists the commands under one noun ("user", "rcb", …).
-func groupUsage(w io.Writer, noun string) {
-	var list []*command
-	for _, c := range commands {
-		if strings.HasPrefix(c.name, noun+" ") {
-			list = append(list, c)
-		}
-	}
-	fmt.Fprintln(w, "usage:")
-	width := listWidth(list)
-	for _, c := range list {
-		fmt.Fprint(w, listLine(c, width))
-	}
-	fmt.Fprintf(w, "\noptions and details: %s help %s COMMAND\n", remote.Prog, noun)
-}
-
-// brief is "rcc NAME ARGS" without the options: "[--ttl 24h]",
-// "[--key FILE.pub]...", "--user NAME", "[server options]".
-func (c *command) brief() string {
-	args := c.short
-	if args == "" {
-		args = optGroup.ReplaceAllString(strings.ReplaceAll(c.args, "[server options]", ""), "")
-	}
-	return strings.Join(strings.Fields(remote.Prog+" "+c.name+" "+args), " ")
-}
-
-var optGroup = regexp.MustCompile(`\[-[^\[\]]*(\[[^\[\]]*\])?[^\[\]]*\](\.\.\.)?|--\w[\w-]* [A-Z]+\b`)
-
-// listWidth is the column the summaries start at (long synopses push their
-// summary to the next line).
-func listWidth(list []*command) int {
-	const max = 40
-	w := 0
-	for _, c := range list {
-		if n := len(c.brief()); n <= max && n > w {
-			w = n
-		}
-	}
-	return w
-}
-
-func listLine(c *command, width int) string {
-	sum := strings.ReplaceAll(c.summary, "rcc", remote.Prog)
-	if b := c.brief(); len(b) <= width {
-		return fmt.Sprintf("  %-*s   %s\n", width, b, sum)
-	} else {
-		return fmt.Sprintf("  %s\n  %*s   %s\n", b, width, "", sum)
-	}
-}
-
-func commandHelp(w io.Writer, c *command) {
-	fmt.Fprintf(w, "usage: %s\n", c.synopsis())
-	if c.summary != "" {
-		fmt.Fprintf(w, "\n%s\n", strings.ReplaceAll(c.summary, "rcc", remote.Prog))
-	}
-	if c.help != "" {
-		fmt.Fprintf(w, "\n%s\n", c.help)
-	}
-}
-
-// runHelp: rcc help [COMMAND…].
-func runHelp(in *invocation) int {
-	if len(in.pos) == 0 {
-		usage(os.Stdout)
-		return 0
-	}
-	c, rest, noun := lookup(in.pos)
-	switch {
-	case noun != "":
-		groupUsage(os.Stdout, noun)
-	case c != nil && len(rest) == 0:
-		commandHelp(os.Stdout, c)
-	default:
-		fmt.Fprintf(os.Stderr, "rcc: no command %q; commands: %s\n", strings.Join(in.pos, " "), strings.Join(commandNames(), ", "))
-		return 2
-	}
-	return 0
-}
-
 // CommandNames is every command's name ("server user add", "help", …), for
 // checks that compare the documentation with the command table.
 func CommandNames() []string {
 	var ns []string
 	for _, c := range commands {
 		if c.name != "" {
-			ns = append(ns, c.name)
-		}
-	}
-	sort.Strings(ns)
-	return ns
-}
-
-func commandNames() []string {
-	var ns []string
-	for _, c := range commands {
-		if c.group != "" && c.name != "" {
 			ns = append(ns, c.name)
 		}
 	}

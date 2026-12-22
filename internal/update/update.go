@@ -140,7 +140,9 @@ func Install(tag string) (string, error) {
 		tmp.Close()
 		return "", err
 	}
-	tmp.Close()
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {
 		return "", fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName(), got, want)
 	}
