@@ -86,6 +86,17 @@ func defLine(name, text string, width int) string {
 	return fmt.Sprintf("  %-*s  %s\n", width, name, text)
 }
 
+// next prints what to run next, aligned like the help.
+func next(steps ...def) {
+	width := 0
+	for _, s := range steps {
+		width = max(width, len(s.name))
+	}
+	for _, s := range steps {
+		fmt.Print(defLine(s.name, s.text, width))
+	}
+}
+
 // commandHelp is one command's help: what it does, its arguments, options
 // and variables.
 func commandHelp(w io.Writer, c *command) {

@@ -3,6 +3,7 @@ package client
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"remote-cc/internal/scripts"
 )
@@ -17,5 +18,12 @@ func TestUpdatingMark(t *testing.T) {
 	}
 	if updating("rcc: rcc-shim is missing on the server\n") {
 		t.Error("other start failures are not updates")
+	}
+}
+
+// A --ttl longer than the gateway allows is an error, not a shorter invite.
+func TestDeviceInviteTooLong(t *testing.T) {
+	if err := DeviceInvite("no-such-cc", 720*time.Hour); err == nil || !strings.Contains(err.Error(), "at most 168h") {
+		t.Errorf("%v", err)
 	}
 }

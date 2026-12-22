@@ -65,7 +65,7 @@ func dialAgent() (*proto.Conn, io.Closer, error) {
 	}
 	nc, err := dial(addr)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot reach rcc on the local machine (%s): %v", addr, err)
+		return nil, nil, fmt.Errorf("cannot reach rcc on the user's computer (%s): %v", addr, err)
 	}
 	return proto.NewConn(nc), nc, nil
 }
@@ -119,7 +119,7 @@ func exchange(c *proto.Conn, st proto.Start, cwdFile string) proto.Exit {
 	for {
 		f, err := c.Read()
 		if err != nil {
-			return failed("connection to local machine lost: %v", err)
+			return failed("the connection to the user's computer was lost: %v", err)
 		}
 		switch f.Type {
 		case proto.TStdout:

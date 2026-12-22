@@ -11,6 +11,7 @@ import (
 
 	"remote-cc/internal/client"
 	"remote-cc/internal/rcb"
+	"remote-cc/internal/remote"
 	"remote-cc/internal/sshconf"
 )
 
@@ -137,23 +138,16 @@ func chooseProfile(ps []rcb.Profile, sel string) (rcb.Profile, error) {
 	if !errors.As(err, &amb) || !term.IsTerminal(int(os.Stdin.Fd())) {
 		return p, err
 	}
-	fmt.Fprintf(os.Stderr, "%q fits several profiles:\n", sel)
+	fmt.Fprintf(os.Stderr, "rcc: %q fits several profiles:\n", sel)
 	return pickProfile(amb.Candidates)
 }
 
 // pickProfile asks which of ps to use (a terminal is needed).
 func pickProfile(ps []rcb.Profile) (rcb.Profile, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return rcb.Profile{}, errors.New("which profile? name one (see: rcb profiles)")
+		return rcb.Profile{}, fmt.Errorf("no PROFILE given (see: %s rcb profiles)", remote.Prog)
 	}
-	for i, c := range ps {
-		node := "no node"
-		if c.Node != nil {
-			node = c.Node.Name
-		}
-		fmt.Fprintf(os.Stderr, "  %d) %s  %s  [%s]\n", i+1, c.ID, c.Label(), node)
-	}
-	fmt.Fprint(os.Stderr, "which one? ")
+	fmt.Fprintf(os.Stderr, "%s\nwhich one? ", rcb.List(ps))
 	var answer string
 	fmt.Scanln(&answer)
 	n, err := strconv.Atoi(strings.TrimSpace(answer))
@@ -172,7 +166,7 @@ func rcbDefaults(sel string) (rcb.Use, error) {
 	u, dir, ok := rcb.Lookup(cwd)
 	if sel == "" {
 		if !ok {
-			return u, errors.New("no HOST given, and none is set for this directory (host use HOST, or rcb use PROFILE)")
+			return u, fmt.Errorf("no HOST given, and none is set for this directory; see: %[1]s host list, then set one: %[1]s host use HOST", remote.Prog)
 		}
 		if u.Profile != "" {
 			fmt.Fprintf(os.Stderr, "rcc: using profile %s on %s (set for %s)\n", u.Profile, u.Server, dir)
@@ -188,8 +182,8 @@ func rcbDefaults(sel string) (rcb.Use, error) {
 	case 1:
 		return rcb.Use{Profile: sel, Server: servers[0]}, nil
 	case 0:
-		return rcb.Use{}, errors.New("no remote-cc server on this machine yet (device join one first)")
+		return rcb.Use{}, fmt.Errorf("no HOST on this computer yet; run: %s device join INVITE", remote.Prog)
 	default:
-		return rcb.Use{}, fmt.Errorf("which server? give HOST, one of: %s", strings.Join(servers, ", "))
+		return rcb.Use{}, fmt.Errorf("no HOST given; it is one of: %s", strings.Join(servers, ", "))
 	}
 }

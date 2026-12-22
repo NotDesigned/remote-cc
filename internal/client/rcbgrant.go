@@ -56,7 +56,7 @@ func firstGrant(cfg Config) <-chan grantResult {
 func (s *session) rcbRun(fn func(grant string) (int, error)) (int, error) {
 	p := s.cfg.RCB
 	if s.cfg.RCBLink == nil {
-		return 1, errors.New("--rcb needs this machine linked to remote-claude-browser")
+		return 1, rcb.NotLinked()
 	}
 	first := s.prefetch
 	if first == nil {

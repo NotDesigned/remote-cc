@@ -27,7 +27,7 @@ func Git(args []string) int {
 	if !local {
 		real := os.Getenv(EnvRealGit)
 		if real == "" {
-			fmt.Fprintln(os.Stderr, "git: not installed on this machine")
+			fmt.Fprintln(os.Stderr, "git: not installed on the server")
 			return 127
 		}
 		err := syscall.Exec(real, append([]string{"git"}, args...), os.Environ())

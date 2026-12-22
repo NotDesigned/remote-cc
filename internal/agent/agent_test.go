@@ -287,7 +287,7 @@ func TestArgvOnlyGitAndRg(t *testing.T) {
 	}
 	t.Setenv("PATH", "")
 	r := exchange(t, addr, proto.Start{Cwd: rdir, Argv: []string{"git", "status"}}, false)
-	if r.failure != "" || r.exit.Code != 127 || !strings.HasPrefix(r.errOut, "git: not installed on the local machine") {
+	if r.failure != "" || r.exit.Code != 127 || !strings.HasPrefix(r.errOut, "git: not installed on the user's computer") {
 		t.Fatalf("failure=%q exit=%+v stderr=%q", r.failure, r.exit, r.errOut)
 	}
 }

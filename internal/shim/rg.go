@@ -196,7 +196,7 @@ func rgOnA(dir string, args []string, paths []int) (code int, done bool) {
 			if !wrote {
 				return 0, false
 			}
-			return fail("connection to local machine lost: %v", err), true
+			return fail("the connection to the user's computer was lost: %v", err), true
 		}
 		switch f.Type {
 		case proto.TStdout:
@@ -237,7 +237,7 @@ func execLocalRg(args []string) int {
 		err := syscall.Exec(real, append([]string{"rg"}, args...), os.Environ())
 		return fail("exec %s: %v", real, err)
 	}
-	fmt.Fprintln(os.Stderr, "rg: not installed on this machine")
+	fmt.Fprintln(os.Stderr, "rg: not installed on the server")
 	return 127
 }
 

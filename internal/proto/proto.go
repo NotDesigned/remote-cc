@@ -63,8 +63,8 @@ type Start struct {
 }
 
 // RgMissing is the agent's error when an rg Argv cannot run because the
-// local machine has no rg; the shim then searches on B.
-const RgMissing = "rg is not installed on the local machine"
+// user's computer has no rg; the shim then searches on B.
+const RgMissing = "rg is not installed on the user's computer"
 
 // Signal names are portable ("INT", "TERM", "HUP", "KILL").
 type Signal struct {

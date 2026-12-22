@@ -130,7 +130,7 @@ func (a *Agent) handle(nc net.Conn) {
 
 	dir := pathmap.ToLocal(runtime.GOOS, st.Cwd)
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		c.Write(proto.TError, []byte(fmt.Sprintf("rcc: working directory %q does not exist on the local machine", dir)))
+		c.Write(proto.TError, []byte(fmt.Sprintf("rcc: working directory %q does not exist on the user's computer", dir)))
 		return
 	}
 
@@ -155,7 +155,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 		}
 	case st.Argv[0] == "git":
 		if cmd, err = gitCommand(st.Argv[1:]); err != nil {
-			c.Write(proto.TStderr, []byte("git: not installed on the local machine (rcc runs Claude Code's git commands there)\n"))
+			c.Write(proto.TStderr, []byte("git: not installed on the user's computer (rcc runs Claude Code's git commands there)\n"))
 			return &proto.Exit{Code: 127}, nil
 		}
 	default:

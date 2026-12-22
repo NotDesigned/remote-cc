@@ -241,7 +241,7 @@ func Run(cfg Config) (int, error) {
 	s.prefetch = prefetch
 	if err := <-shellOK; err != nil {
 		logger.Printf("shell check failed: %v", err)
-		return 1, fmt.Errorf("Claude's commands could not run on this machine:\n     %v\n     Set RCC_SHELL to a working bash (on Windows: Git for Windows' bash.exe, e.g. C:\\Program Files\\Git\\bin\\bash.exe)", err)
+		return 1, fmt.Errorf("Claude's commands cannot run on this computer:\n     %v\n     Set RCC_SHELL to a working bash (on Windows: Git for Windows' bash.exe, e.g. C:\\Program Files\\Git\\bin\\bash.exe)", err)
 	}
 
 	// SIGTERM/SIGHUP (terminal closed, kill): end Claude Code on the server
@@ -261,7 +261,7 @@ func Run(cfg Config) (int, error) {
 		return 1, err
 	}
 	if s.facts["update_pending"] == "1" {
-		fmt.Fprintln(os.Stderr, "rcc: a server update for your container is waiting; it is applied once none of your sessions on it runs")
+		fmt.Fprintln(os.Stderr, "rcc: a server update for your container is waiting; it is applied when your sessions there end")
 	}
 	code, err := s.startRCB(func(grant string) (int, error) {
 		s.grant = grant
@@ -766,7 +766,7 @@ func openLog(logf func(string, ...any)) *os.File {
 // connecting to the Docker host instead of the user's container.
 func (s *session) claudeMissing() error {
 	if s.facts["rccserver"] == "1" {
-		return errors.New("claude is missing inside the remote-cc container; update the server (server update), or pass --claude PATH")
+		return fmt.Errorf("claude is missing inside the remote-cc container; pass --claude PATH, or have the server's admin run: %s server update SERVER", remote.Prog)
 	}
 	return fmt.Errorf("claude was not found on %s (host %q).\n"+
 		"     If this is the Docker host of a remote-cc server, connect to your container instead:\n"+
