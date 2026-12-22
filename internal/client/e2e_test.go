@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +70,12 @@ func runCaptured(t *testing.T, cfg Config, stdin string) (out, errOut string, co
 
 func tryRun(t *testing.T, cfg Config, stdin string) (out, errOut string, code int, err error) {
 	t.Helper()
+	return captured(t, stdin, func() (int, error) { return Run(cfg) })
+}
+
+// captured is f with stdin as this process's, and what it printed.
+func captured(t *testing.T, stdin string, f func() (int, error)) (out, errOut string, code int, err error) {
+	t.Helper()
 	d := t.TempDir()
 	file := func(name, content string) *os.File {
 		p := filepath.Join(d, name)
@@ -82,7 +90,7 @@ func tryRun(t *testing.T, cfg Config, stdin string) (out, errOut string, code in
 	in0, out0, err0 := os.Stdin, os.Stdout, os.Stderr
 	defer func() { os.Stdin, os.Stdout, os.Stderr = in0, out0, err0 }()
 	os.Stdin, os.Stdout, os.Stderr = file("in", stdin), file("out", ""), file("err", "")
-	code, err = Run(cfg)
+	code, err = f()
 	read := func(f *os.File) string {
 		f.Seek(0, io.SeekStart)
 		b, _ := io.ReadAll(f)
@@ -175,5 +183,39 @@ bash 'cat ~/.claude/here ~/.claude/none 2>/dev/null'
 		"code 0\ncode 1\nhook 1\n"
 	if out != want {
 		t.Errorf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// The account commands and doctor, their scripts included.
+func TestAccountCommandsEndToEnd(t *testing.T) {
+	cfg, home := fakeServer(t, `
+[ "$*" = "auth status --json" ] && [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] &&
+  { echo '{"loggedIn":true,"authMethod":"oauth_token","email":"me@example.com"}'; exit; }
+echo "$* as ${CLAUDE_CONFIG_DIR##*/}"`)
+	run := func(stdin, action string) string {
+		t.Helper()
+		out, errOut, code, err := captured(t, stdin, func() (int, error) { return Account(cfg, action, nil) })
+		if code != 0 || err != nil {
+			t.Fatalf("%s: code %d, %v\n%s", action, code, err, errOut)
+		}
+		return out
+	}
+	if out := run("", "status"); out != "auth status as work\n" {
+		t.Errorf("status: %q", out)
+	}
+	if out := run("tok-1\n", "token"); out != "token saved\n" {
+		t.Errorf("token: %q", out)
+	}
+	if out := run("", "accounts"); !regexp.MustCompile(`(?m)^work +yes +oauth_token +me@example\.com +- +- +yes$`).MatchString(out) {
+		t.Errorf("accounts:\n%s", out)
+	}
+	if out := run("", "token-clear"); out != "token removed\n" {
+		t.Errorf("token --clear: %q", out)
+	}
+	settings := filepath.Join(home, ".local/share/rcc/accounts/work/settings.json")
+	os.WriteFile(settings, []byte(`{"statusLine":{"type":"command","command":"`+home+`/.claude/none.sh"}}`), 0o644)
+	var doc strings.Builder
+	if code, err := Doctor(cfg, &doc); code != 0 || err != nil || !strings.Contains(doc.String(), "none.sh is a path on the server") {
+		t.Errorf("doctor: %d %v\n%s", code, err, doc.String())
 	}
 }
