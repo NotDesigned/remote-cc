@@ -1,5 +1,7 @@
 # shellcheck shell=sh
 # Docker helpers shared by the server scripts (run as root on the host).
+# The host's sh may be dash, bash or busybox.
+LC_ALL=C; export LC_ALL   # [a-z] means ASCII
 
 if ! command -v docker >/dev/null; then
   if [ "${INSTALL_DOCKER:-0}" = 1 ]; then
@@ -11,6 +13,30 @@ if ! command -v docker >/dev/null; then
   fi
 fi
 docker compose version >/dev/null 2>&1 || { echo "rcc: the docker compose plugin is missing on this host" >&2; exit 3; }
+
+# lock_server: from here on, no other admin command and not the pending-update
+# worker changes the server in $DIR. Held until the script ends.
+lock_server() {
+  command -v flock >/dev/null && [ -d "$DIR" ] || return 0
+  ( umask 077; : >> "$DIR/.lock" )
+  exec 7>"$DIR/.lock"
+  flock -n 7 || {
+    echo "rcc: waiting for another remote-cc command on this server …" >&2
+    flock -w 900 7 || { echo "rcc: that command is still running; try again later" >&2; exit 3; }
+  }
+}
+
+# in_container CONTAINER COMMAND...: docker exec with a time limit. A user is
+# root in their container, so what runs there may hang and may print anything:
+# its output is data to be checked (count, hostkey), never evaluated, not even
+# as a number: bash's arithmetic runs the command in a[$(command)].
+in_container() { timeout 60 docker exec "$@"; }
+
+# count [DEFAULT]: the number on stdin's first line, or DEFAULT (0).
+count() {
+  c=$(head -c 64 | sed -n '1s/^0*\([0-9]\{1,6\}\)$/\1/p')
+  echo "${c:-${1:-0}}"
+}
 
 # owned_by CONTAINER DIR: fail unless CONTAINER is absent or was created by
 # the compose project in DIR. Never touch containers of other deployments or
@@ -50,16 +76,19 @@ EOF
 }
 
 # active_sessions CONTAINER: number of live rcc sessions in it (0 if absent).
-active_sessions() { docker exec "$1" sh -c "$(count_sh)"'; echo $n' 2>/dev/null || echo 0; }
+# shellcheck disable=SC2016 # expanded by the container's sh
+active_sessions() { in_container "$1" sh -c "$(count_sh)"'; echo $n' 2>/dev/null | count; }
 
 # rcb_sessions CONTAINER: number of live --rcb sessions in it (0 if absent).
-rcb_sessions() { docker exec "$1" sh -c "$(count_sh)"'; echo $r' 2>/dev/null || echo 0; }
+# shellcheck disable=SC2016 # expanded by the container's sh
+rcb_sessions() { in_container "$1" sh -c "$(count_sh)"'; echo $r' 2>/dev/null | count; }
 
-# Deferred updates. A user container that needs recreating while sessions
-# run in it is left alone and marked pending (users/NAME/update-pending,
-# the new compose file already in place); likewise the egress host while
-# --rcb sessions run (egress/update-pending). A worker on the host
-# (server/pending.sh) applies them once nothing uses them any more.
+# Deferred updates. The update-pending mark of a user (users/NAME/) or of the
+# egress host (egress/) says that its container must be recreated from the
+# compose file next to it. It is set before that file changes and cleared once
+# the new container is up, so neither a failure nor a run cut short is lost.
+# Containers in use keep their mark; a worker on the host (server/pending.sh)
+# recreates them once nothing uses them any more.
 #
 # Inside a user container, /run/rcc-start.lock (flock) orders the two sides:
 # a session start (client/session.sh) holds it from its check until its
@@ -84,38 +113,62 @@ date +%s > /run/rcc-updating
 EOF
 }
 
-# claim_user NAME: claim_sh in rcc-NAME. A container that is not running
-# runs no session: claimed.
+# claim_user NAME: claim_sh in rcc-NAME; prints its session count ("?" when it
+# gave none) if it could not be claimed. A container that is not running runs
+# no session: claimed.
 claim_user() {
   running "rcc-$1" || return 0
-  docker exec "rcc-$1" sh -c "$(claim_sh)"
+  cu=$({ in_container "rcc-$1" sh -c "$(claim_sh)" && echo claimed; } | head -c 64)
+  [ "$cu" != claimed ] || return 0
+  printf '%s\n' "$cu" | count '?'
+  return 1
 }
 
+# mark_pending DIR: DIR's container must be recreated from its compose file.
+mark_pending() { date +%s > "$DIR/$1/update-pending"; }
+
 # recreate_user NAME: replace rcc-NAME with a container from its compose
-# file (and the image it names) and clear its pending mark. Without FORCE,
-# only after claim_user succeeded.
+# file (and the image it names). It ends the sessions in it: see renew_user.
 recreate_user() {
+  mark_pending "users/$1"
   ru_p=$(compose_project "rcc-$1")
   if [ -n "$ru_p" ] && [ "$ru_p" != "rcc-$1" ]; then docker rm -f "rcc-$1" >/dev/null; fi   # rcc <= 0.4.0 project name
-  if (cd "$DIR/users/$1" && docker compose up -d --force-recreate >&2); then
+  if (cd "$DIR/users/$1" && docker compose up -d --force-recreate --quiet-pull >&2); then
     rm -f "$DIR/users/$1/update-pending"
   else
-    docker exec "rcc-$1" rm -f /run/rcc-updating 2>/dev/null || true
+    in_container "rcc-$1" rm -f /run/rcc-updating 2>/dev/null || true
     return 1
   fi
 }
 
-# mark_pending NAME: rcc-NAME is to be recreated once its sessions end.
-mark_pending() {
-  date +%s > "$DIR/users/$1/update-pending"
-  docker exec "rcc-$1" touch /run/rcc-update-pending 2>/dev/null || true
+# renew_user NAME COMPOSE: give rcc-NAME the compose file COMPOSE and recreate
+# it, unless sessions run in it (and FORCE is not 1): then it stays pending.
+# Adds NAME to updated, pending or failed.
+renew_user() {
+  mark_pending "users/$1"
+  printf '%s\n' "$2" | replace_file "$DIR/users/$1/compose.yml"
+  if [ "${FORCE:-0}" = 1 ] || rn_n=$(claim_user "$1"); then
+    if recreate_user "$1"; then updated="$updated $1"; else failed="$failed rcc-$1"; fi
+  else
+    in_container "rcc-$1" touch /run/rcc-update-pending 2>/dev/null || true   # tells their sessions
+    pending="$pending $1($rn_n)"
+  fi
+}
+updated=""; pending=""; failed=""
+
+# user_current NAME COMPOSE IMAGE_ID: whether rcc-NAME already is what
+# renew_user would make it.
+user_current() {
+  [ ! -f "$DIR/users/$1/update-pending" ] && [ "$(docker inspect -f '{{.Image}}' "rcc-$1" 2>/dev/null)" = "$3" ] &&
+    [ "$2" = "$(cat "$DIR/users/$1/compose.yml" 2>/dev/null)" ] && [ "$(compose_project "rcc-$1")" = "rcc-$1" ] &&
+    [ "$(egress_src "rcc-$1")" = "$DATA/egress/users/$1" ]
 }
 
 # recreate_egress: replace the egress host with a container from its compose
-# file (compose alone misses a re-pulled :latest, hence --force-recreate)
-# and clear its pending mark. When compose fails it returns compose's status
-# and keeps the mark, so the worker tries again (and set -e stops a script).
+# file (compose alone misses a re-pulled :latest, hence --force-recreate).
+# When compose fails it returns compose's status (and set -e stops a script).
 recreate_egress() {
+  mark_pending egress
   (cd "$DIR/egress" && docker compose up -d --pull missing --quiet-pull --force-recreate >&2) &&
     rm -f "$DIR/egress/update-pending"
 }
@@ -127,8 +180,7 @@ egress_busy() {
   echo "$eb"
 }
 
-# any_pending: whether a user (in the list) or the egress host waits for
-# an update.
+# any_pending: whether a user (in the list) or the egress host is pending.
 any_pending() {
   [ ! -f "$DIR/egress/update-pending" ] || return 0
   for ap_n in $(user_names); do [ ! -f "$DIR/users/$ap_n/update-pending" ] || return 0; done
@@ -140,12 +192,13 @@ any_pending() {
 start_worker() {
   [ -n "${WORKER_B64:-}" ] || return 0
   any_pending || return 0
-  printf '%s' "$WORKER_B64" | base64 -d > "$DIR/pending-worker.sh.tmp" && mv -f "$DIR/pending-worker.sh.tmp" "$DIR/pending-worker.sh"
+  printf '%s' "$WORKER_B64" | base64 -d | replace_file "$DIR/pending-worker.sh"
   if command -v systemd-run >/dev/null && [ -d /run/systemd/system ]; then
     # Fails harmlessly while the unit (the worker) still runs.
     systemd-run --quiet --collect --unit "rcc-pending-$NET" sh "$DIR/pending-worker.sh" >/dev/null 2>&1 || true
   else
-    setsid nohup sh "$DIR/pending-worker.sh" >>"$DIR/pending-worker.log" 2>&1 </dev/null &
+    # 7: without lock_server's lock, which would last as long as the worker.
+    setsid nohup sh "$DIR/pending-worker.sh" >>"$DIR/pending-worker.log" 2>&1 </dev/null 7>&- &
   fi
 }
 
@@ -155,7 +208,7 @@ start_worker() {
 wait_up() {
   i=0
   for c in "$@"; do
-    until [ -n "$(docker exec "$c" ssh-keyscan -T 2 -t ed25519 127.0.0.1 2>/dev/null)" ]; do
+    until [ -n "$(in_container "$c" ssh-keyscan -T 2 -t ed25519 127.0.0.1 2>/dev/null)" ]; do
       i=$((i+1)); [ $i -gt 60 ] && { echo "rcc: container $c did not come up" >&2; return 1; }
       sleep 1
     done
@@ -170,7 +223,10 @@ wait_up() {
 # (docker exec), where a symlink reaches only that container's own files.
 
 # valid_name NAME: a server user name (names become paths below $DATA).
-valid_name() { printf '%s' "$1" | grep -Eq '^[a-z][a-z0-9-]{0,30}$'; }
+valid_name() {
+  case "$1" in ''|[!a-z]*|*[!a-z0-9-]*) return 1 ;; esac
+  [ ${#1} -le 31 ]
+}
 
 # user_names: the users in the gateway's list, one per line. Lines that are
 # not user names are skipped: the gateway can write that file.
@@ -181,13 +237,20 @@ user_names() {
   done < "$DATA/gateway/etc/users"
 }
 
-# replace_file FILE: replace FILE with stdin by renaming a new file over it;
-# the rename replaces a symlink at FILE instead of writing through it. For
-# the gateway's list of users, in a dir the gateway can write.
+# replace_file FILE [TMPDIR]: replace FILE with stdin in one step, so a run cut
+# short leaves the old file or the new one.
 replace_file() {
-  if [ -d "$1" ] && [ ! -L "$1" ]; then echo "rcc: $1 is a directory" >&2; return 1; fi
-  rf_tmp=$(mktemp "$1.rcc.XXXXXX") && cat > "$rf_tmp" && chmod 644 "$rf_tmp" && mv -f "$rf_tmp" "$1"
+  [ ! -L "$1" ] || rm -f "$1"   # busybox's mv -T refuses a link to a directory
+  rf_tmp=$(mktemp "${2:-$(dirname "$1")}/.rcc.XXXXXX") || return 1
+  if cat > "$rf_tmp" && chmod 644 "$rf_tmp" && mv -Tf "$rf_tmp" "$1"; then return 0; fi
+  rm -f "$rf_tmp"
+  return 1
 }
+
+# set_users: make stdin the gateway's list of users. The gateway can write that
+# dir: the new file is made outside it, and the rename replaces a symlink
+# planted there (mv -T: also one to a directory) instead of following it.
+set_users() { replace_file "$DATA/gateway/etc/users" "$DATA"; }
 
 # running CONTAINER: whether it is running.
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
@@ -199,9 +262,25 @@ compose_project() { docker inspect -f '{{index .Config.Labels "com.docker.compos
 # egress_src CONTAINER: the host dir mounted at /run/rcc-egress ("" if none).
 egress_src() { docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/rcc-egress"}}{{.Source}}{{end}}{{end}}' "$1" 2>/dev/null || true; }
 
+# image_id IMAGE: the id of the local image ("" if there is none).
+image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+
+# pull_image IMAGE: fetch it and print its id; an old copy will do.
+pull_image() {
+  docker pull -q "$1" >/dev/null 2>&1 || echo "rcc: warning: could not pull $1; using the local image" >&2
+  image_id "$1"
+}
+
+# claude_version CONTAINER: what its claude --version says.
+claude_version() { in_container "$1" claude --version 2>/dev/null | head -c 80 | head -1 | tr -cd '[:print:]'; }
+
 # env_set FILE KEY VALUE: make KEY=VALUE the one KEY line of the .env file
 # FILE (left as it is when it has that exact line). KEY is a fixed name.
-env_set() { grep -qxF "$2=$3" "$1" || { sed -i "/^$2=/d" "$1"; echo "$2=$3" >> "$1"; }; }
+env_set() {
+  [ -f "$1" ] || { echo "rcc: $1 is missing" >&2; return 1; }
+  if grep -qxF "$2=$3" "$1"; then return 0; fi
+  { sed "/^$2=/d" "$1"; echo "$2=$3"; } | replace_file "$1"
+}
 
 # ensure_up CONTAINER: start it if it exists but is stopped.
 ensure_up() {
@@ -214,8 +293,8 @@ ensure_up() {
 # hostkey CONTAINER: "ssh-ed25519 base64" of its ssh host key, read inside it.
 hostkey() {
   # shellcheck disable=SC2016 # expanded by the container's sh
-  docker exec "$1" sh -c 'awk '\''{print $1" "$2; exit}'\'' /etc/ssh/keys/ssh_host_ed25519_key.pub' 2>/dev/null |
-    grep -E '^ssh-ed25519 [A-Za-z0-9+/]{20,}={0,2}$' || true
+  in_container "$1" sh -c 'awk '\''{print $1" "$2; exit}'\'' /etc/ssh/keys/ssh_host_ed25519_key.pub' 2>/dev/null |
+    head -c 200 | grep -m 1 -E '^ssh-ed25519 [A-Za-z0-9+/]{20,}={0,2}$' || true
 }
 
 # keys_sh: the script add_keys runs inside a container.
@@ -223,6 +302,7 @@ keys_sh() {
   cat <<'EOF'
 set -eu
 f=$1
+if command -v flock >/dev/null; then exec 9>/run/rcc-keys.lock; flock -w 30 9; fi
 [ -d "$(dirname "$f")" ] || { echo "rcc: $(dirname "$f") is missing in this container" >&2; exit 3; }
 [ -f "$f" ] || : > "$f"
 now=$(date +%Y%m%d%H%M)
@@ -234,15 +314,14 @@ while IFS= read -r l || [ -n "$l" ]; do
 done
 chmod 644 "$tmp"
 mv -f "$tmp" "$f"
-echo "keys=$({ grep -v rcc-invite- "$f" || true; } | grep -c ' ' || true)"
 EOF
 }
 
 # add_keys CONTAINER FILE: inside CONTAINER (as its root), drop the lines of
-# the authorized_keys file FILE whose expiry-time has passed, add the lines
-# on stdin it lacks, and print "keys=<plain keys left>". Atomic, like
-# rcc-enroll and keys-put.sh, which write the same file.
-add_keys() { docker exec -i "$1" sh -c "$(keys_sh)" sh "$2"; }
+# the authorized_keys file FILE whose expiry-time has passed and add the lines
+# on stdin it lacks. Atomic and under /run/rcc-keys.lock, like everything that
+# writes these files: rcc-enroll, rcc-self-invite, device/*.sh.
+add_keys() { in_container -i "$1" sh -c "$(keys_sh)" sh "$2" >/dev/null; }
 
 # userkeys: a user's key file, as their container sees it.
 userkeys=/etc/remote-cc/userkeys/authorized_keys
@@ -253,7 +332,7 @@ add_user_keys() { add_keys "rcc-$1" "$userkeys"; }
 # count_keys CONTAINER: the plain keys (not invites) in its user key file.
 count_keys() {
   # shellcheck disable=SC2016 # expanded by the container's sh
-  docker exec "$1" sh -c '{ grep -v rcc-invite- "$1" || true; } | grep -c " " || true' sh "$userkeys" 2>/dev/null || echo -
+  in_container "$1" sh -c '{ grep -v rcc-invite- "$1" || true; } | grep -c " " || true' sh "$userkeys" 2>/dev/null | count -
 }
 
 # load_server: read the multi-user deployment in $DIR into DATA IMAGE PORT GW NET.

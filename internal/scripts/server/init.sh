@@ -1,24 +1,37 @@
 # shellcheck shell=sh
-# Installs or refreshes the gateway of a multi-user server.
-: "${DIR:?}" "${DATA:?}" "${PORT:?}" "${BIND?}" "${IMAGE:?}" "${GW:?}" "${NET:?}" "${COMPOSE_B64:?}"
+# Installs or refreshes the gateway of a multi-user server. A parameter that is
+# empty keeps what this server already has, else takes the default.
+: "${DIR:?}" "${DATA?}" "${PORT?}" "${BIND?}" "${IMAGE:?}" "${GW?}" "${NET?}" "${COMPOSE_B64:?}"
 if [ -f "$DIR/compose.yml" ] && [ ! -f "$DIR/multi-user" ]; then
   echo "rcc: $DIR holds a single-container deployment; convert it with 'server migrate --user NAME'" >&2
   exit 3
 fi
 [ -e /dev/fuse ] || modprobe fuse 2>/dev/null || true
 [ -e /dev/fuse ] || { echo "rcc: /dev/fuse is missing on this host (users' containers need it)" >&2; exit 3; }
-owned_by "$GW" "$DIR"
 umask 022
-mkdir -p "$DIR" "$DATA/gateway/ssh" "$DATA/gateway/etc" "$DATA/keys" "$DATA/users" "$DATA/invites"
+mkdir -p "$DIR"
+lock_server
+have() { sed -n "s/^$1=//p" "$DIR/.env" 2>/dev/null || true; }
+publish=$(have RCC_PUBLISH)   # PORT:22 or ADDRESS:PORT:22
+old_port=$(have RCC_PORT)
+PORT=${PORT:-${old_port:-2222}}
+[ -n "$BIND" ] || { BIND=${publish%":$old_port:22"}; [ "$BIND" != "$publish" ] || BIND=""; }
+DATA=${DATA:-$(have RCC_DATA)}; DATA=${DATA:-/var/lib/remote-cc}
+NET=${NET:-$(have RCC_NETWORK)}; NET=${NET:-remote-cc}
+GW=${GW:-$(have RCC_GATEWAY)}; GW=${GW:-$NET-gateway}
+case "$BIND" in
+  0.0.0.0|"*") BIND="" ;;   # an explicit 0.0.0.0 would make Docker skip IPv6
+esac
+owned_by "$GW" "$DIR"
+mkdir -p "$DATA/gateway/ssh" "$DATA/gateway/etc" "$DATA/keys" "$DATA/users" "$DATA/invites"
 chmod 700 "$DATA/gateway/ssh" "$DATA/users"
 touch "$DIR/multi-user"
 # gateway/etc is writable in the gateway: never touch a symlink there.
-{ [ -f "$DATA/gateway/etc/users" ] && [ ! -L "$DATA/gateway/etc/users" ]; } || replace_file "$DATA/gateway/etc/users" < /dev/null
-printf '%s' "$COMPOSE_B64" | base64 -d > "$DIR/compose.yml"
-case "$BIND" in ""|0.0.0.0|"*") publish="$PORT:22" ;; *) publish="$BIND:$PORT:22" ;; esac
-cat > "$DIR/.env" <<ENV
+{ [ -f "$DATA/gateway/etc/users" ] && [ ! -L "$DATA/gateway/etc/users" ]; } || set_users < /dev/null
+printf '%s' "$COMPOSE_B64" | base64 -d | replace_file "$DIR/compose.yml"
+replace_file "$DIR/.env" <<ENV
 RCC_PORT=$PORT
-RCC_PUBLISH=$publish
+RCC_PUBLISH=${BIND:+$BIND:}$PORT:22
 RCC_DATA=$DATA
 RCC_IMAGE=$IMAGE
 RCC_GATEWAY=$GW
@@ -26,7 +39,10 @@ RCC_NETWORK=$NET
 COMPOSE_PROJECT_NAME=$NET
 ENV
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
-cd "$DIR" && docker compose up -d --pull missing --quiet-pull >&2
+cd "$DIR" || exit 3
+docker compose up -d --pull missing --quiet-pull >&2
+rm -f update-pending
 wait_up "$GW" || { docker compose logs --tail 30 >&2; exit 4; }
 echo "gwkey=$(hostkey "$GW")"
 echo "port=$PORT"
+echo "bind=$BIND"

@@ -1,10 +1,13 @@
 package server
 
 import (
+	"os"
 	"strings"
 	"testing"
 
+	"remote-cc/deploy"
 	"remote-cc/internal/remote"
+	"remote-cc/internal/scripts"
 )
 
 func TestPrintUpdatePending(t *testing.T) {
@@ -60,5 +63,40 @@ func TestImageDefault(t *testing.T) {
 	c.defaults()
 	if c.image() != "reg/x:1" || !strings.Contains(c.initParams(), "IMAGE="+remote.Quote("reg/x:1")+"\n") {
 		t.Errorf("--image: %q", c.initParams())
+	}
+}
+
+// Settings not given stay empty, so that running setup again keeps the
+// server's own (server/init.sh).
+func TestInitParamsLeaveSettingsOpen(t *testing.T) {
+	c := Config{}
+	c.defaults()
+	for _, k := range []string{"DATA", "PORT", "BIND", "GW", "NET"} {
+		if !strings.Contains(c.initParams(), k+"="+remote.Quote("")+"\n") {
+			t.Errorf("%s is set: %q", k, c.initParams())
+		}
+	}
+	c = Config{Name: "two", Port: 3000}
+	for _, want := range []string{"PORT=" + remote.Quote("3000"), "GW=" + remote.Quote("two-gateway"), "NET=" + remote.Quote("two")} {
+		if !strings.Contains(c.initParams(), want+"\n") {
+			t.Errorf("no %s", want)
+		}
+	}
+}
+
+// sudo gets a script as one argument, which Linux limits to 128 KiB.
+func TestScriptsFitOneArgument(t *testing.T) {
+	c := Config{InstallDir: defaultInstallDir, Name: strings.Repeat("n", 100)}
+	key := "ssh-rsa " + strings.Repeat("A", 1400)
+	params := c.initParams() + c.addParams("alice", []string{key, key, key}) +
+		remote.Vars("A", remote.Base64(deploy.ComposeGateway), "B", remote.Base64(deploy.ComposeUser), "C", remote.Base64(deploy.ComposeEgress)) + c.workerParam()
+	entries, err := os.ReadDir("../scripts/server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if n := len(params) + len(scripts.Host("server/"+e.Name())); n >= 128<<10 {
+			t.Errorf("%s: up to %d bytes with its parameters", e.Name(), n)
+		}
 	}
 }

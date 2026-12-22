@@ -11,15 +11,18 @@ if command -v flock >/dev/null; then
   exec 8>"$DIR/pending-worker.lock"
   flock -n 8 || exit 0   # another worker runs
 fi
+# Each round holds the server's lock, also while it finds that nothing is
+# pending and exits: nobody marks anything in between.
 say() { echo "$(date '+%F %T') $*"; }
 while :; do
-  failed=0
+  lock_server
+  retry=0
   for n in $(user_names); do
     [ -f "users/$n/update-pending" ] || continue
     # Cheap first look: a session daemon's process in the container.
     if docker top "rcc-$n" -eo args 2>/dev/null | grep -q -- '__rcc-daemon '; then continue; fi
     if claim_user "$n" >/dev/null; then
-      if recreate_user "$n"; then say "rcc-$n: updated"; else say "rcc-$n: recreating failed; will retry"; failed=1; fi
+      if recreate_user "$n"; then say "rcc-$n: updated"; else say "rcc-$n: recreating failed; will retry"; retry=1; fi
     fi
   done
   if [ -f egress/update-pending ]; then
@@ -27,11 +30,12 @@ while :; do
       if recreate_egress; then
         say "egress host: updated"
       else
-        say "egress host: recreating failed; will retry"; failed=1
+        say "egress host: recreating failed; will retry"; retry=1
       fi
     fi
   fi
   # Done once nothing is pending any more (busy ones and failures are).
   any_pending || exit 0
-  if [ "$failed" = 1 ]; then sleep 60; else sleep 5; fi
+  exec 7>&-
+  if [ "$retry" = 1 ]; then sleep 60; else sleep 5; fi
 done
