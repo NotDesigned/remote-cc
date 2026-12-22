@@ -1,0 +1,115 @@
+//go:build linux
+
+package client
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"remote-cc/internal/shimcmd"
+)
+
+// A development build uploads itself as rcc-shim (shimBinary), and so does
+// this test: under that name it is the shim.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "rcc-shim" {
+		os.Exit(shimcmd.Main(os.Args))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeServer makes this machine its own server: ssh runs its command here
+// with a home of its own, and stand-ins for what needs root (namespaces,
+// sshfs: the project directory is the same one anyway). claude is the shell
+// script given. It also returns the server's home.
+func fakeServer(t *testing.T, claude string) (cfg Config, home string) {
+	t.Helper()
+	if _, err := os.Stat("/dev/fuse"); err != nil {
+		t.Skip("no /dev/fuse here, which the probe asks for")
+	}
+	d := t.TempDir()
+	home = filepath.Join(d, "home")
+	bin := filepath.Join(d, "bin")
+	for _, p := range []string{home, bin} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, script := range map[string]string{
+		"id":         `echo 0`,
+		"unshare":    `while [ "${1#-}" != "$1" ] || [ "$1" = private ]; do shift; done; exec "$@"`,
+		"nsenter":    `while [ "$1" != -- ]; do shift; done; shift; exec "$@"`,
+		"mountpoint": `exit 0`,
+		"mount":      `exit 0`,
+		"sshfs":      `exec cat >/dev/null`,
+		"claude":     claude,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	tg := fakeSSH(t, `HOME="`+home+`" PATH="`+bin+`:$PATH" exec sh -c "$last"`)
+	return Config{Target: tg, Account: "work", Dir: t.TempDir()}, home
+}
+
+// runCaptured is Run with stdin, and what it printed on stdout and stderr.
+func runCaptured(t *testing.T, cfg Config, stdin string) (out, errOut string, code int) {
+	t.Helper()
+	d := t.TempDir()
+	file := func(name, content string) *os.File {
+		p := filepath.Join(d, name)
+		os.WriteFile(p, []byte(content), 0o600)
+		f, err := os.OpenFile(p, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	in0, out0, err0 := os.Stdin, os.Stdout, os.Stderr
+	defer func() { os.Stdin, os.Stdout, os.Stderr = in0, out0, err0 }()
+	os.Stdin, os.Stdout, os.Stderr = file("in", stdin), file("out", ""), file("err", "")
+	code, err := Run(cfg)
+	read := func(f *os.File) string {
+		f.Seek(0, io.SeekStart)
+		b, _ := io.ReadAll(f)
+		return string(b)
+	}
+	out, errOut = read(os.Stdout), read(os.Stderr)
+	if err != nil {
+		t.Fatalf("%v\nstdout: %s\nstderr: %s", err, out, errOut)
+	}
+	return out, errOut, code
+}
+
+// A whole session, all of rcc's own parts real: the scripts, the daemon, the
+// shim and the agent.
+func TestSessionEndToEnd(t *testing.T) {
+	cfg, home := fakeServer(t, `
+read -r line; echo "stdin: $line"
+echo "config: ${CLAUDE_CONFIG_DIR#"$HOME"}"
+echo "last argument: $(for a; do :; done; echo "$a")"
+"$CLAUDE_CODE_SHELL_PREFIX" 'echo "bash: $PWD"; echo to-stderr >&2; exit 4'; echo "code $?"
+exit 3`)
+	cfg.ClaudeArgs = []string{"-p", "it's me"}
+	out, errOut, code := runCaptured(t, cfg, "hello\n")
+	dir, _ := filepath.EvalSymlinks(cfg.Dir)
+	want := "stdin: hello\nconfig: /.local/share/rcc/accounts/work\nlast argument: it's me\nbash: " + dir + "\ncode 4\n"
+	if out != want || code != 3 || errOut != "to-stderr\n" {
+		t.Errorf("code %d\nstdout: %s\nwant: %s\nstderr: %s", code, out, want, errOut)
+	}
+	left := func() []string {
+		runs, _ := filepath.Glob(filepath.Join(home, ".cache/rcc/run/*"))
+		return runs
+	}
+	for end := time.Now().Add(5 * time.Second); len(left()) > 0 && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if l := left(); len(l) > 0 {
+		t.Errorf("left on the server: %q", l)
+	}
+}

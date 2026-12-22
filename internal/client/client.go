@@ -117,8 +117,14 @@ type session struct {
 	prof          string // history profile dir, "" = none
 	run           string // per-session dir on the server (under cacheDir)
 
-	stdin    io.Reader          // rcc's own, read through input
-	rerun    *rerunInput        // --rcb: what input keeps of it
+	stdin io.Reader   // rcc's own, read through input
+	rerun *rerunInput // --rcb: what input keeps of it
+	// What runs the commands here, and the log (last.log).
+	agent   *agent.Agent
+	token   string
+	log     *log.Logger
+	logFile *os.File
+
 	hangup   chan struct{}      // closed on SIGTERM/SIGHUP: end Claude Code
 	signals  <-chan string      // pipe mode: signals for Claude Code
 	prefetch <-chan grantResult // --rcb: the first grant, fetched during the probe
@@ -228,6 +234,7 @@ func Run(cfg Config) (int, error) {
 		return 1, err
 	}
 	defer s.close()
+	s.agent, s.token, s.log, s.logFile = ag, token, logger, logFile
 	s.local, s.remote = local, pathmap.ToRemote(runtime.GOOS, local)
 	s.localCwd, s.cwd = localCwd, pathmap.ToRemote(runtime.GOOS, localCwd)
 	s.pipe = live.StdTerminal() == nil
@@ -258,7 +265,7 @@ func Run(cfg Config) (int, error) {
 	}
 	code, err := s.startRCB(func(grant string) (int, error) {
 		s.grant = grant
-		return s.start(ag, token, logger, logFile)
+		return s.start()
 	})
 	if cfg.MirrorHistory && s.ended {
 		if merr := s.mirrorHistory(); merr != nil {
@@ -367,16 +374,81 @@ func (s *session) ensureShim() (string, error) {
 	return sha, nil
 }
 
-func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFile *os.File) (int, error) {
-	shimSHA, err := s.ensureShim()
+// start starts the session and runs it until Claude Code exits.
+func (s *session) start() (int, error) {
+	sc, err := s.startScripts()
 	if err != nil {
 		return 1, err
+	}
+	// Normally the daemon has already removed everything; this covers a
+	// session that never started.
+	defer func() {
+		if s.ended {
+			return
+		}
+		c := s.conn.Script(false, []string{"-o", "ConnectTimeout=10"}, sc.cleanup)
+		c.Stdout, c.Stderr = s.logFile, s.logFile
+		c.Run()
+	}()
+	if s.pipe {
+		defer s.passSignals()()
+	}
+	s.conn.Logf("mount=%s cwd=%s extra=%q pipe=%v", s.remote, s.cwd, s.extra, s.pipe)
+	// A server update may be replacing the container right now (it found no
+	// session running): start the session on the new one.
+	var giveUp time.Time
+	for {
+		var first startPipe
+		code, err := s.attempt(func(isFirst bool) (io.ReadWriteCloser, error) {
+			if isFirst {
+				return first.open(s, sc.start)
+			}
+			s.log.Printf("reconnecting")
+			// The network may still be half there.
+			return remote.StartPipe(s.conn.Script(false, []string{"-o", "ConnectTimeout=15"}, sc.dial), s.logFile)
+		})
+		var se *live.StartError
+		if !errors.As(err, &se) {
+			return code, err
+		}
+		switch msg := first.message(); {
+		case updating(msg):
+			if giveUp.IsZero() {
+				giveUp = time.Now().Add(replaceWait)
+				fmt.Fprintln(os.Stderr, "rcc: a server update is replacing your container; starting the session on the new one …")
+			}
+			s.log.Printf("container being replaced; waiting for the new one")
+			if err := s.reprobe(giveUp); err != nil {
+				return 1, err
+			}
+			if _, err := s.ensureShim(); err != nil {
+				return 1, err
+			}
+		case msg != "":
+			return code, fmt.Errorf("starting the session on the server failed:\n%s", msg)
+		default:
+			return code, err
+		}
+	}
+}
+
+// startScripts are the scripts of one session on the server.
+type startScripts struct{ start, dial, cleanup string }
+
+// startScripts puts rcc-shim on the server, settles what is mounted and what
+// Claude Code is told, and renders the session's scripts.
+func (s *session) startScripts() (startScripts, error) {
+	var none startScripts
+	shimSHA, err := s.ensureShim()
+	if err != nil {
+		return none, err
 	}
 	// Files and directories the arguments name here (rewriteArgs).
 	rw, err := rewriteArgs(s.cfg.ClaudeArgs, argsEnv{Cwd: s.localCwd, Run: s.run})
 	if err != nil {
-		return 1, err
+		return none, err
 	}
+	s.mcpPorts = nil
 	for _, b := range rw.MCP {
 		s.mcpPorts = append(s.mcpPorts, mcpLoopbackPorts(b)...)
 	}
@@ -385,110 +457,100 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 		s.files[f.Name] = f.Content
 	}
 	if err := s.mounts(rw.Dirs); err != nil {
-		return 1, err
+		return none, err
 	}
 	homeCfg := shadowHome(s.facts, s.acct, s.ccfg)
 	s.conn.Logf("~/.claude in the session: %s", map[bool]string{true: "the account's config dir", false: "unchanged"}[homeCfg != ""])
-	common := remote.Vars("RUN", s.run, "CACHE", s.cacheDir(), "R", s.remote, "PROF", s.prof, "CFG", s.ccfg,
-		"ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "HOMECFG", homeCfg, "SHIM_SHA", shimSHA, "EXTRA", strings.Join(s.extra, "\n"))
-	// Normally the daemon has already removed everything; this covers a
-	// session that never started.
-	defer func() {
-		if s.ended {
-			return
-		}
-		c := s.conn.Script(false, []string{"-o", "ConnectTimeout=10"}, common+scripts.Get("client/cleanup.sh"))
-		c.Stdout, c.Stderr = logFile, logFile
-		c.Run()
-	}()
-
 	claudeArgs, notes := rw.Args, ""
 	if !s.cfg.NoPrompt {
-		var added bool
-		p := localPromptInfo(ag.Shell())
+		p := localPromptInfo(s.agent.Shell())
 		p.Dir, p.ConfigDir, p.ServerHome, p.HomeShadowed = s.remote, s.ccfg, s.facts["home"], homeCfg != ""
 		prompt := systemPrompt(p)
-		claudeArgs, added = withSystemPrompt(claudeArgs, prompt)
-		if !added {
+		var added bool
+		if claudeArgs, added = withSystemPrompt(claudeArgs, prompt); !added {
 			notes = prompt // remote-control starts sessions of its own: they read it as the managed CLAUDE.md
 		}
 		s.conn.Logf("system prompt appended: %v", added)
 	}
 	sandbox := s.facts["uid"] == "0" && !s.cfg.NoIsSandbox
+	common := remote.Vars("RUN", s.run, "CACHE", s.cacheDir(), "R", s.remote, "PROF", s.prof, "CFG", s.ccfg,
+		"ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "HOMECFG", homeCfg, "SHIM_SHA", shimSHA, "EXTRA", strings.Join(s.extra, "\n"))
 	launch := common + remote.Vars("CLAUDE", s.facts["claude"], "SANDBOX", remote.Bool(sandbox), "LOCAL_GIT", remote.Bool(!s.cfg.RemoteGit), "CWD", s.cwd) +
 		rcbVars(s.cfg.RCB, true) + remote.Vars("RCB_GRANT", s.grant) + remote.SetArgs(claudeArgs) + scripts.Client("client/launch.sh")
+	return startScripts{
+		start: common + remote.Vars("LAUNCH_B64", remote.Base64(launch), "NOTES_B64", remote.Base64(notes)) +
+			scripts.Client("client/session.sh"),
+		dial:    common + scripts.Get("client/dial.sh"),
+		cleanup: common + scripts.Get("client/cleanup.sh"),
+	}, nil
+}
 
-	var startErr bytes.Buffer
-	connect := func(first bool) (io.ReadWriteCloser, error) {
-		script := common + scripts.Get("client/dial.sh")
-		var stderr io.Writer = logFile
-		if first {
-			script = common + remote.Vars("LAUNCH_B64", remote.Base64(launch), "NOTES_B64", remote.Base64(notes)) + scripts.Client("client/session.sh")
-			stderr = io.MultiWriter(&startErr, logFile)
-		} else {
-			logger.Printf("reconnecting")
-		}
-		if first && s.held != nil { // the probe's ssh session waits for it
-			h := s.held
-			s.held = nil
-			return h.Start(script, stderr)
-		}
-		var opts []string
-		if !first { // the network may still be half there
-			opts = []string{"-o", "ConnectTimeout=15"}
-		}
-		return remote.StartPipe(s.conn.Script(false, opts, script), stderr)
-	}
+// startPipe is the ssh session that starts the daemon, and what it says on
+// stderr when that fails.
+type startPipe struct {
+	pipe   *remote.Pipe
+	stderr bytes.Buffer // read once pipe has ended (message)
+}
 
-	// Raw mode carries Ctrl-C to Claude Code; with pipes, SIGINT, SIGTERM
-	// and SIGHUP go to it as they are, and rcc ends when it does.
-	if s.pipe {
-		// A closed stdout must not kill rcc (see session's tStdoutGone):
-		// caught, not ignored, so that commands here keep the default.
-		pipeSigs := make(chan os.Signal, 1)
-		signal.Notify(pipeSigs, syscall.SIGPIPE)
-		defer signal.Stop(pipeSigs)
-		go func() {
-			for range pipeSigs {
-			}
-		}()
-		sigs := make(chan os.Signal, 4)
-		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-		defer signal.Stop(sigs)
-		names := make(chan string, 4)
-		go func() {
-			for sig := range sigs {
-				names <- map[os.Signal]string{os.Interrupt: "INT", syscall.SIGTERM: "TERM", syscall.SIGHUP: "HUP"}[sig]
-			}
-		}()
-		s.signals = names
+// open runs the start script on the ssh session the probe left waiting, or
+// on a new one. Either way it goes over stdin, not on ssh's command line:
+// it carries the profile's grant.
+func (p *startPipe) open(s *session, script string) (io.ReadWriteCloser, error) {
+	h := s.held
+	s.held = nil
+	if h == nil {
+		var err error
+		if h, err = s.conn.Hold(); err != nil {
+			return nil, err
+		}
 	}
-	s.conn.Logf("mount=%s cwd=%s extra=%q pipe=%v", s.remote, s.cwd, s.extra, s.pipe)
-	// A server update may be replacing the container right now (it found no
-	// session running): start the session on the new one.
-	var giveUp time.Time
-	for {
-		code, err := s.attempt(ag, token, logger, connect)
-		var se *live.StartError
-		if errors.As(err, &se) && updating(startErr.String()) {
-			if giveUp.IsZero() {
-				giveUp = time.Now().Add(replaceWait)
-				fmt.Fprintln(os.Stderr, "rcc: a server update is replacing your container; starting the session on the new one …")
+	var err error
+	if p.pipe, err = h.Start(script, io.MultiWriter(&p.stderr, s.logFile)); err != nil {
+		return nil, err
+	}
+	return p.pipe, nil
+}
+
+// message is what the start script said, once it has ended.
+func (p *startPipe) message() string {
+	if p.pipe == nil || !p.pipe.Wait(5*time.Second) {
+		return ""
+	}
+	return strings.TrimSpace(p.stderr.String())
+}
+
+// passSignals (pipe mode) sends SIGINT, SIGTERM and SIGHUP to Claude Code as
+// they are (s.signals), and rcc ends when it does. In a terminal, raw mode
+// carries Ctrl-C to Claude Code.
+func (s *session) passSignals() (stop func()) {
+	// A closed stdout must not kill rcc (see session's tStdoutGone): caught,
+	// not ignored, so that commands here keep the default.
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	names := make(chan string, 4)
+	s.signals = names
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-pipe:
+			case sig := <-sigs:
+				select {
+				case names <- map[os.Signal]string{os.Interrupt: "INT", syscall.SIGTERM: "TERM", syscall.SIGHUP: "HUP"}[sig]:
+				case <-done:
+					return
+				}
 			}
-			logger.Printf("container being replaced; waiting for the new one")
-			if err := s.reprobe(giveUp); err != nil {
-				return 1, err
-			}
-			if _, err := s.ensureShim(); err != nil {
-				return 1, err
-			}
-			startErr.Reset()
-			continue
 		}
-		if errors.As(err, &se) && strings.TrimSpace(startErr.String()) != "" {
-			err = fmt.Errorf("starting the session on the server failed:\n%s", strings.TrimSpace(startErr.String()))
-		}
-		return code, err
+	}()
+	return func() {
+		signal.Stop(pipe)
+		signal.Stop(sigs)
+		close(done)
 	}
 }
 
@@ -536,8 +598,7 @@ func (s *session) reprobe(until time.Time) error {
 var errStopped = errors.New("stopped while waiting for your container")
 
 // attempt is one try at starting and running the session (see start).
-func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
-	connect func(first bool) (io.ReadWriteCloser, error)) (int, error) {
+func (s *session) attempt(connect func(first bool) (io.ReadWriteCloser, error)) (int, error) {
 	var term live.Terminal
 	if !s.pipe {
 		term = live.StdTerminal()
@@ -553,12 +614,12 @@ func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 		ports = forwards(env, s.mcpPorts, ide)
 	}
 	code, err := live.Run(live.ClientConfig{
-		Token:      token,
+		Token:      s.token,
 		Connect:    connect,
 		Files:      func(rw io.ReadWriteCloser) error { return fsserver.Serve(rw, s.remote) },
 		Extra:      s.extra,
 		ExtraFiles: func(dir string, rw io.ReadWriteCloser) error { return fsserver.Serve(rw, dir) },
-		Commands:   ag.Serve,
+		Commands:   s.agent.Serve,
 		Stdin:      s.input(),
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
@@ -571,7 +632,7 @@ func (s *session) attempt(ag *agent.Agent, token string, logger *log.Logger,
 		IDE:        ide,
 		RunFiles:   s.files,
 		Hangup:     s.hangup,
-		Logf:       logger.Printf,
+		Logf:       s.log.Printf,
 		Reconnecting: func(reason error) {
 			// Nothing heard: the shared ssh connection most likely went
 			// down with the session's (or is stalled with it), and new

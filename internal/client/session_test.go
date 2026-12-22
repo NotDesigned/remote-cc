@@ -143,3 +143,39 @@ func TestRCBRunAgainTooMuchStdin(t *testing.T) {
 		t.Errorf("%d attempts, code %d, err %v", attempts, code, err)
 	}
 }
+
+// A session starts over ssh's stdin: its script carries the profile's grant,
+// which must not show in this computer's process list, also on a new ssh
+// connection (the probe's was used). What the script says as it fails is
+// read whole, although it may come after the end of its stdout.
+func TestStartPipe(t *testing.T) {
+	args := filepath.Join(t.TempDir(), "args")
+	conn, err := remote.Open(fakeSSH(t, `printf '%s\n' "$*" >> "`+args+`"; exec sh -c "$last"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	logFile, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+	s := &session{conn: conn, logFile: logFile}
+	script := "RCB_GRANT=g1\nexec >&-; sleep 0.3; echo " + updatingMark + " >&2; exit 75"
+	var p startPipe
+	rw, err := p.open(s, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(rw); len(b) != 0 {
+		t.Errorf("stdout %q", b)
+	}
+	rw.Close()
+	if msg := p.message(); !updating(msg) {
+		t.Errorf("message %q", msg)
+	}
+	b, _ := os.ReadFile(args)
+	if len(b) == 0 || strings.Contains(string(b), "g1") || strings.Contains(string(b), remote.Base64(script)[:20]) {
+		t.Errorf("ssh arguments: %s", b)
+	}
+}
