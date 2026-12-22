@@ -17,13 +17,12 @@ func shadowHome(facts map[string]string, acct, ccfg string) string {
 		return ""
 	}
 	hc := home + "/.claude"
-	within := func(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
 	switch {
-	case within(ccfg, hc), within(hc, ccfg):
+	case within(ccfg, hc, "/"), within(hc, ccfg, "/"):
 		return ""
 	case facts["home_claude"] != "dir" && facts["home_claude"] != "none":
 		return ""
-	case within(facts["claude"], hc):
+	case within(facts["claude"], hc, "/"):
 		return ""
 	}
 	return hc

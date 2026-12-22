@@ -208,7 +208,7 @@ func commandTable() []*command {
 				{name: "--shell", arg: "PATH", help: "the bash that runs commands (default: RCC_SHELL, else found)"},
 				{name: "-q", help: "do not log commands"}}, run: runServe},
 		{name: "shim", args: "COMMAND", nargs: [2]int{0, -1}, noJob: true, raw: true,
-			run: func(in *invocation) int { return runShim(in.pos) }},
+			run: func(in *invocation) int { return shimcmd.Main(append([]string{"rcc-shim"}, in.pos...)) }},
 		{name: "help", args: "[COMMAND]", nargs: [2]int{0, -1}, noJob: true, run: runHelp},
 	}
 }

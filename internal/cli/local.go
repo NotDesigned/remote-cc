@@ -13,7 +13,6 @@ import (
 	"remote-cc/internal/client"
 	"remote-cc/internal/rcb"
 	"remote-cc/internal/remote"
-	"remote-cc/internal/shim"
 	"remote-cc/internal/sshconf"
 	"remote-cc/internal/table"
 	"remote-cc/internal/update"
@@ -130,15 +129,6 @@ func runUpdate(in *invocation) int {
 	next(def{remote.Prog + " server update SERVER", "update a server too, if you administer one"})
 	refreshStandIns(exe)
 	return 0
-}
-
-// runShim is rcc-shim: run one command string through the agent.
-func runShim(args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "rcc-shim: expected exactly one argument (the command string)")
-		return 126
-	}
-	return shim.Run(args[0])
 }
 
 // runServe runs the command agent alone, for debugging the command channel.

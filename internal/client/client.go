@@ -744,11 +744,10 @@ func openLog(logf func(string, ...any)) *os.File {
 				// truncate that one; this session logs on its own.
 				last = filepath.Join(dir, fmt.Sprintf("session-%d.log", os.Getpid()))
 			}
-			if old, _ := filepath.Glob(filepath.Join(dir, "session-*.log")); len(old) > 0 {
-				for _, p := range old {
-					if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) > 7*24*time.Hour {
-						os.Remove(p)
-					}
+			old, _ := filepath.Glob(filepath.Join(dir, "session-*.log"))
+			for _, p := range old {
+				if fi, err := os.Stat(p); err == nil && time.Since(fi.ModTime()) > 7*24*time.Hour {
+					os.Remove(p)
 				}
 			}
 			if f, err := os.OpenFile(last, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600); err == nil {
