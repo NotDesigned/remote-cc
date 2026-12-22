@@ -141,31 +141,31 @@ func TestRCBRun(t *testing.T) {
 	profile := func(exit *rcb.Exit) *rcb.Profile {
 		return &rcb.Profile{ID: "p-1", Name: "Work", Node: &rcb.Node{ID: "n", Name: "LA"}, Exit: exit}
 	}
-	run := func(p *rcb.Profile, l *rcb.Link, codes ...int) (int, error, []string) {
+	run := func(p *rcb.Profile, l *rcb.Link, codes ...int) (int, []string, error) {
 		s := &session{cfg: Config{RCB: p, RCBLink: l}}
 		var got []string
 		code, err := s.rcbRun(func(grant string) (int, error) {
 			got = append(got, grant)
 			return codes[min(len(got)-1, len(codes)-1)], nil
 		})
-		return code, err, got
+		return code, got, err
 	}
 
 	// No recorded exit: checked before running, and the result used.
 	l, calls := fakeRCB(t, "198.51.100.1")
 	p := profile(nil)
-	if code, err, got := run(p, l, 0); code != 0 || err != nil || strings.Join(got, ",") != "g1" ||
+	if code, got, err := run(p, l, 0); code != 0 || err != nil || strings.Join(got, ",") != "g1" ||
 		p.Exit == nil || p.Exit.IP != "198.51.100.1" || strings.Join(*calls, ",") != "check,grant1" {
 		t.Errorf("no exit: %d %v %v %v", code, err, got, *calls)
 	}
 	// A recorded exit without a time zone is checked too.
 	l, calls = fakeRCB(t, "198.51.100.1")
-	if _, err, _ := run(profile(&rcb.Exit{IP: "198.51.100.1"}), l, 0); err != nil || (*calls)[0] != "check" {
+	if _, _, err := run(profile(&rcb.Exit{IP: "198.51.100.1"}), l, 0); err != nil || (*calls)[0] != "check" {
 		t.Errorf("no time zone: %v %v", err, *calls)
 	}
 	// The check fails: refuse, run nothing.
 	l, _ = fakeRCB(t, "")
-	if code, err, got := run(profile(nil), l, 0); err == nil || code == 0 || len(got) != 0 || !strings.Contains(err.Error(), "refusing") {
+	if code, got, err := run(profile(nil), l, 0); err == nil || code == 0 || len(got) != 0 || !strings.Contains(err.Error(), "refusing") {
 		t.Errorf("failed check: %d %v %v", code, err, got)
 	}
 
@@ -173,22 +173,22 @@ func TestRCBRun(t *testing.T) {
 	// Exit moved: re-check, run again once with a fresh grant.
 	l, calls = fakeRCB(t, "198.51.100.1")
 	p = profile(recorded)
-	if code, err, got := run(p, l, netexec.ExitMismatch, 0); code != 0 || err != nil || strings.Join(got, ",") != "g1,g2" ||
+	if code, got, err := run(p, l, netexec.ExitMismatch, 0); code != 0 || err != nil || strings.Join(got, ",") != "g1,g2" ||
 		p.Exit.IP != "198.51.100.1" || strings.Join(*calls, ",") != "grant1,check,grant2" {
 		t.Errorf("moved: %d %v %v %v", code, err, got, *calls)
 	}
 	// Still the recorded exit: give up.
 	l, _ = fakeRCB(t, "203.0.113.7")
-	if code, err, got := run(profile(&rcb.Exit{IP: "203.0.113.7", TimeZone: "UTC"}), l, netexec.ExitMismatch); code != netexec.ExitMismatch || err == nil || len(got) != 1 {
+	if code, got, err := run(profile(&rcb.Exit{IP: "203.0.113.7", TimeZone: "UTC"}), l, netexec.ExitMismatch); code != netexec.ExitMismatch || err == nil || len(got) != 1 {
 		t.Errorf("same exit: %d %v %v", code, err, got)
 	}
 	// Mismatch twice: only one retry.
 	l, _ = fakeRCB(t, "198.51.100.1", "192.0.2.1")
-	if code, _, got := run(profile(&rcb.Exit{IP: "203.0.113.7", TimeZone: "UTC"}), l, netexec.ExitMismatch); code != netexec.ExitMismatch || len(got) != 2 {
+	if code, got, _ := run(profile(&rcb.Exit{IP: "203.0.113.7", TimeZone: "UTC"}), l, netexec.ExitMismatch); code != netexec.ExitMismatch || len(got) != 2 {
 		t.Errorf("retried more than once: %d %v", code, got)
 	}
 	// Not linked.
-	if _, err, _ := run(profile(recorded), nil, 0); err == nil {
+	if _, _, err := run(profile(recorded), nil, 0); err == nil {
 		t.Error("ran without a link")
 	}
 }

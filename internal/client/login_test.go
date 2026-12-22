@@ -158,26 +158,26 @@ func TestWaitForCode(t *testing.T) {
 		st, code string
 		err      error
 	}
-	run := func(replies ...reply) (string, error, int) {
+	run := func(replies ...reply) (string, int, error) {
 		n := 0
 		code, err := waitForCode(func() (string, string, error) {
 			r := replies[min(n, len(replies)-1)]
 			n++
 			return r.st, r.code, r.err
 		}, time.Millisecond, time.Second, nil)
-		return code, err, n
+		return code, n, err
 	}
 	temporary := &rcb.Error{Status: 502}
 	// Network trouble and server errors are retried.
-	if code, err, n := run(reply{"waiting", "", nil}, reply{"", "", temporary}, reply{"opened", "", nil}, reply{"done", "c#s", nil}); code != "c#s" || err != nil || n != 4 {
+	if code, n, err := run(reply{"waiting", "", nil}, reply{"", "", temporary}, reply{"opened", "", nil}, reply{"done", "c#s", nil}); code != "c#s" || err != nil || n != 4 {
 		t.Errorf("retry: %q %v %d", code, err, n)
 	}
 	// Cancelled in the workbench (404): stop and say so.
-	if _, err, n := run(reply{"waiting", "", nil}, reply{"", "", rcb.ErrLoginGone}); !errors.Is(err, rcb.ErrLoginGone) || n != 2 {
+	if _, n, err := run(reply{"waiting", "", nil}, reply{"", "", rcb.ErrLoginGone}); !errors.Is(err, rcb.ErrLoginGone) || n != 2 {
 		t.Errorf("gone: %v %d", err, n)
 	}
 	// Token revoked (401): stop at once.
-	if _, err, n := run(reply{"", "", &rcb.Error{Status: 401}}); err == nil || n != 1 {
+	if _, n, err := run(reply{"", "", &rcb.Error{Status: 401}}); err == nil || n != 1 {
 		t.Errorf("401: %v %d", err, n)
 	}
 	// claude ended: stop quietly.

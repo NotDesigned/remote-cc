@@ -308,6 +308,15 @@ func terminalEnv(base []string, from map[string]string, pipe bool) []string {
 	return env
 }
 
+// passable: the daemon takes these from rcc (whatever rcc sends, it never
+// takes the rest).
+func passable(k string) bool {
+	if slices.Contains(TerminalEnv, k) || slices.Contains(AuthEnv, k) || k == SSEPortEnv {
+		return true
+	}
+	return ClaudeVar(k)
+}
+
 func exitCode(ps *os.ProcessState) int {
 	if ps == nil {
 		return 1

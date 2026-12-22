@@ -89,15 +89,15 @@ func commandTable() []*command {
 		alias      = option{name: "--alias", arg: "NAME", help: "the HOST name for it here (default: <server>-cc)"}
 		userAlias  = option{name: "--alias", arg: "NAME", help: "the HOST name on the user's computer (default: <server>-cc)"}
 		key        = option{name: "--key", arg: "FILE.pub", help: "a public key that may connect (may be repeated)", many: true}
-		bind       = option{name: "--bind", arg: "ADDR", help: "the address the gateway listens on (default: all)"}
-		port       = option{name: "--port", arg: "PORT", help: "the gateway's port (default: 2222)"}
+		bind       = option{name: "--bind", arg: "ADDR", help: "the address the gateway listens on (default, on a new server: all)"}
+		port       = option{name: "--port", arg: "PORT", help: "the gateway's port (default, on a new server: 2222)"}
 		docker     = option{name: "--install-docker", help: "install Docker if it is missing"}
 		force      = option{name: "--force", help: "even if sessions are running: they end"}
 		installDir = option{name: "--install-dir", arg: "DIR", help: "where it is installed there (default: /opt/remote-cc)"}
-		data       = option{name: "--data", arg: "DIR", help: "where to keep its data (default: /var/lib/remote-cc)"}
+		data       = option{name: "--data", arg: "DIR", help: "where it keeps its data (default, on a new server: /var/lib/remote-cc)"}
 		image      = option{name: "--image", arg: "IMAGE", help: "the container image (default: the published one)"}
 		publicHost = option{name: "--public-host", arg: "NAME", help: "the address users connect to (default: SERVER's)"}
-		instance   = option{name: "--name", arg: "INSTANCE", help: "another name than remote-cc, for a second server on one host"}
+		instance   = option{name: "--name", arg: "INSTANCE", help: "tells servers on one host apart (default, on a new server: remote-cc)"}
 		accountEnv = def{"RCC_ACCOUNT=NAME", "the default --account (not with --rcb)"}
 		repoEnv    = def{"RCC_REPO=OWNER/NAME", "releases from a fork"}
 	)

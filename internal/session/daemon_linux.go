@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -387,6 +388,21 @@ func (d *daemon) forward(ports []int) (on map[int]int, warnings []string) {
 		}
 	}
 	return on, warnings
+}
+
+// loopbackRe finds a loopback address with its port (remapPorts).
+var loopbackRe = regexp.MustCompile(`(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)`)
+
+// remapPorts changes the loopback ports in s that m maps.
+func remapPorts(s string, m map[int]int) string {
+	return loopbackRe.ReplaceAllStringFunc(s, func(hp string) string {
+		sub := loopbackRe.FindStringSubmatch(hp)
+		p, _ := strconv.Atoi(sub[2])
+		if q, ok := m[p]; ok && q != p {
+			return sub[1] + ":" + strconv.Itoa(q)
+		}
+		return hp
+	})
 }
 
 // writeFiles writes open's Files into RUN and the editors' lock files into

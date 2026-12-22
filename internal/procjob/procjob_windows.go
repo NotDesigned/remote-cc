@@ -12,7 +12,6 @@ import (
 
 var (
 	once sync.Once
-	job  windows.Handle // deliberately never closed: closing it is the kill switch
 	err  error
 )
 
@@ -44,7 +43,7 @@ func killOnExit() error {
 			err = fmt.Errorf("AssignProcessToJobObject: %w", e)
 			return
 		}
-		job = h
+		// h is never closed: closing it is the kill switch.
 	})
 	return err
 }
