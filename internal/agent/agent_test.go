@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"remote-cc/internal/pathmap"
 	"remote-cc/internal/procjob"
@@ -112,6 +114,25 @@ func remoteDir(t *testing.T) (local, remote string) {
 	return d, pathmap.ToRemote(runtime.GOOS, d)
 }
 
+// A shell that hangs is reported, and does not stay behind.
+func TestCheckHangingShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in shell is a script")
+	}
+	defer func(d time.Duration) { checkTimeout = d }(checkTimeout)
+	checkTimeout = 500 * time.Millisecond
+	dir := t.TempDir()
+	sh := filepath.Join(dir, "sh")
+	os.WriteFile(sh, []byte("#!/bin/sh\n(sleep 2; echo alive > "+dir+"/late)\n"), 0o755)
+	a, _ := New(Options{Shell: sh})
+	if err := a.Check(dir); err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("%v", err)
+	}
+	if appears(filepath.Join(dir, "late"), 3*time.Second) {
+		t.Error("the shell's child went on")
+	}
+}
+
 func TestClaudeStyleCommand(t *testing.T) {
 	addr := startAgent(t)
 	local, rdir := remoteDir(t)
@@ -133,6 +154,83 @@ func TestClaudeStyleCommand(t *testing.T) {
 	if r.exit.Code != 3 || !strings.Contains(r.out, "before") {
 		t.Fatalf("exit=%+v stdout=%q stderr=%q", r.exit, r.out, r.errOut)
 	}
+}
+
+// A command's background job outlives it, as it would in a terminal: a dev
+// server started with & keeps running after the command that started it.
+func TestBackgroundJobOutlivesCommand(t *testing.T) {
+	addr := startAgent(t)
+	local, rdir := remoteDir(t)
+	r := call(t, addr, proto.Start{Cmd: `(sleep 1.5; echo alive > late) >/dev/null 2>&1 &`, Cwd: rdir})
+	if r.failure != "" || r.exit.Code != 0 {
+		t.Fatalf("failure=%q exit=%+v stderr=%q", r.failure, r.exit, r.errOut)
+	}
+	if !appears(filepath.Join(local, "late"), 10*time.Second) {
+		t.Fatal("the background job was killed when its command ended")
+	}
+}
+
+// A command told to end takes with it a child that ignores that.
+func TestSignalledCommandLeavesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no signals: the whole tree ends")
+	}
+	addr := startAgent(t)
+	local, rdir := remoteDir(t)
+	nc, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	c := proto.NewConn(nc)
+	c.WriteJSON(proto.TStart, proto.Start{Version: proto.Version, Token: "tok", Cwd: rdir,
+		Cmd: `sh -c 'trap "" TERM; echo up > up; sleep 1; sleep 1; echo alive > late' >/dev/null 2>&1 & wait`})
+	if !appears(filepath.Join(local, "up"), 10*time.Second) {
+		t.Fatal("the command did not start")
+	}
+	c.WriteJSON(proto.TSignal, proto.Signal{Name: "TERM"})
+	if appears(filepath.Join(local, "late"), 5*time.Second) {
+		t.Fatal("a child outlived the signalled command")
+	}
+}
+
+// When the shim goes away (Claude Code killed it), its command ends, also
+// one that does not read the input still waiting for it.
+func TestCommandEndsWithShim(t *testing.T) {
+	for name, stdin := range map[string]int{"no input": 0, "unread input": 1 << 20} {
+		t.Run(name, func(t *testing.T) {
+			addr := startAgent(t)
+			local, rdir := remoteDir(t)
+			nc, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer nc.Close()
+			c := proto.NewConn(nc)
+			c.WriteJSON(proto.TStart, proto.Start{Version: proto.Version, Token: "tok", Cwd: rdir,
+				Cmd: `echo up > up; sleep 2; echo alive > late`})
+			if !appears(filepath.Join(local, "up"), 10*time.Second) {
+				t.Fatal("the command did not start")
+			}
+			if stdin > 0 {
+				proto.ChunkWriter{C: c, T: proto.TStdin}.Write(make([]byte, stdin))
+			}
+			nc.Close()
+			if appears(filepath.Join(local, "late"), 4*time.Second) {
+				t.Fatal("the command went on without its shim")
+			}
+		})
+	}
+}
+
+// appears reports whether path exists within d.
+func appears(path string, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func TestForwardedGit(t *testing.T) {
@@ -232,7 +330,7 @@ func TestArgvOnlyGitAndRg(t *testing.T) {
 	}
 	t.Setenv("PATH", "")
 	r := exchange(t, addr, proto.Start{Cwd: rdir, Argv: []string{"git", "status"}}, false)
-	if r.failure != "" || r.exit.Code != 127 || !strings.HasPrefix(r.errOut, "git: not installed on the local machine") {
+	if r.failure != "" || r.exit.Code != 127 || !strings.HasPrefix(r.errOut, "git: not installed on the user's computer") {
 		t.Fatalf("failure=%q exit=%+v stderr=%q", r.failure, r.exit, r.errOut)
 	}
 }
@@ -255,5 +353,49 @@ func TestRgJSONPathsOnWindows(t *testing.T) {
 		`{"type":"begin","data":{"path":{"text":"./sub/b.go"}}}` + "\n"
 	if out.String() != want {
 		t.Fatalf("%s", out.String())
+	}
+}
+
+// A command that fails says which of the server's paths it names are not on
+// this computer; one that succeeds says nothing.
+// The shim sends Claude Code's rm check until the agent says it needs none.
+func TestRmGuardAnswer(t *testing.T) {
+	a := &Agent{opt: Options{TempDir: t.TempDir()}}
+	g := &proto.RmGuard{ID: "0123456789abcdef", Home: "/root"}
+	if dir, settled := a.rmGuard(g); runtime.GOOS == "windows" {
+		if !settled || dir != "" {
+			t.Fatalf("Windows never uses it: %q %v", dir, settled)
+		}
+		return
+	} else if settled || dir != "" {
+		t.Fatalf("without the script: %q %v", dir, settled)
+	}
+	g.Script = "#!/bin/sh\nown=/x\nleft=/root\n"
+	dir, settled := a.rmGuard(g)
+	if !settled || dir == "" {
+		t.Fatalf("with the script: %q %v", dir, settled)
+	}
+	// A cleaned temporary directory: asked for again, not forgotten.
+	os.RemoveAll(filepath.Join(a.opt.TempDir, "rm-guard"))
+	g.Script = ""
+	if dir, settled := a.rmGuard(g); settled || dir != "" {
+		t.Fatalf("after the directory was cleaned: %q %v", dir, settled)
+	}
+}
+
+func TestMissingServerPaths(t *testing.T) {
+	addr := startAgent(t)
+	local, rdir := remoteDir(t)
+	os.MkdirAll(filepath.Join(local, "home", ".claude"), 0o755)
+	os.WriteFile(filepath.Join(local, "here"), nil, 0o644)
+	t.Setenv("HOME", filepath.Join(local, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(local, "home"))
+	paths := []string{rdir + "/here", rdir + "/gone", "~/.claude", "~/.claude/skills"}
+	r := call(t, addr, proto.Start{Cmd: "exit 3", Cwd: rdir, ServerPaths: paths})
+	if want := []string{rdir + "/gone", "~/.claude/skills"}; r.exit.Code != 3 || !reflect.DeepEqual(r.exit.Missing, want) {
+		t.Errorf("%+v, want missing %q", r.exit, want)
+	}
+	if r := call(t, addr, proto.Start{Cmd: "true", Cwd: rdir, ServerPaths: paths}); r.exit.Code != 0 || r.exit.Missing != nil {
+		t.Errorf("a command that succeeded: %+v", r.exit)
 	}
 }

@@ -7,12 +7,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"remote-cc/internal/remote"
 	"remote-cc/internal/scripts"
 	"remote-cc/internal/sshconf"
+	"remote-cc/internal/table"
 )
 
 // Self-service devices: a machine already enrolled as a user can invite more
@@ -21,8 +21,15 @@ import (
 // rcc-self-invite (only ever for the calling account); its container half is
 // written here, inside the user's own container.
 
+// maxInviteTTL is the gateway's limit (deploy/rcc-self-invite).
+const maxInviteTTL = 7 * 24 * time.Hour
+
 // DeviceInvite prints a one-time invite for another machine of this user.
 func DeviceInvite(alias string, ttl time.Duration) error {
+	if ttl > maxInviteTTL {
+		return fmt.Errorf("--ttl %v is too long: an invite is valid for at most 168h", ttl)
+	}
+	hours := max(1, int(ttl.Hours()))
 	srv, err := sshconf.Lookup(alias)
 	if err != nil {
 		return err
@@ -32,7 +39,6 @@ func DeviceInvite(alias string, ttl time.Duration) error {
 		return err
 	}
 	id := remote.RandHex(8)
-	hours := min(168, max(1, int(ttl.Hours())))
 	f := strings.Fields(pub) // "ssh-ed25519 <base64>"
 
 	gw, err := remote.Open(remote.Target{Dest: alias + "-gw"})
@@ -47,8 +53,11 @@ func DeviceInvite(alias string, ttl time.Duration) error {
 		return remote.ParseFacts(out), strings.TrimSpace(string(out)), err
 	}
 	gf, _, err := run(fmt.Sprintf("invite %s %s %s %d", f[0], f[1], id, hours))
-	if err != nil || gf["exp"] == "" {
-		return fmt.Errorf("the gateway refused the invite (servers before rcc 0.5 need the admin: server user invite): %v", err)
+	if err == nil && gf["exp"] == "" {
+		err = errors.New("unexpected answer")
+	}
+	if err != nil {
+		return fmt.Errorf("the gateway refused the invite: %w", err)
 	}
 	_, gwKey, err := run("hostkey")
 	if err != nil {
@@ -66,7 +75,7 @@ func DeviceInvite(alias string, ttl time.Duration) error {
 	}
 	iv := sshconf.Invite{V: 1, Host: srv.Host, Port: srv.Port, User: srv.User, Alias: alias, GwKey: gwKey,
 		UserKey: cf["ukey"], ID: id, Key: string(priv), Expires: gf["exp"]}
-	return sshconf.PrintInvite(iv, "another machine of "+srv.User, remote.Prog)
+	return sshconf.PrintInvite(iv, "another computer of "+srv.User, remote.Prog)
 }
 
 type keyLine struct {
@@ -131,19 +140,19 @@ func DeviceList(alias string) error {
 		return err
 	}
 	defer c.Close()
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "DEVICE (KEY COMMENT)\tFINGERPRINT\tNOTE")
+	var rows [][]string
 	for _, k := range keys {
 		note := ""
 		switch {
 		case k.invite:
 			note = "pending invite, expires " + fmtStamp(k.expires)
 		case k.mine:
-			note = "this machine"
+			note = "this computer"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", dash(k.comment), dash(k.fp), note)
+		rows = append(rows, []string{k.comment, k.fp, note})
 	}
-	return tw.Flush()
+	table.Print(os.Stdout, []string{"DEVICE", "FINGERPRINT", "NOTE"}, rows)
+	return nil
 }
 
 // DeviceRemove removes this user's keys (and invites) whose comment or
@@ -174,11 +183,11 @@ func DeviceRemove(alias, which string, force bool) error {
 	}
 	for _, k := range drop {
 		if k.mine && !force {
-			return errors.New("that is this machine's key; pass --force to remove it anyway (this machine then loses access)")
+			return errors.New("that is this computer: it would lose access; pass --force to remove it anyway")
 		}
 	}
 	if left == 0 {
-		return errors.New("that would remove every device of this user; the admin can do that (server user remove)")
+		return errors.New("that is your last device: you would lose access; the server's admin can remove a user")
 	}
 	var b strings.Builder
 	for _, k := range keep {
@@ -191,7 +200,7 @@ func DeviceRemove(alias, which string, force bool) error {
 		return fmt.Errorf("could not save the key list: %v", err)
 	}
 	for _, k := range drop {
-		fmt.Printf("removed %s %s\n", dash(k.comment), k.fp)
+		fmt.Printf("removed %s %s\n", k.comment, k.fp)
 		if k.mine {
 			// The shared connection authenticated with this key: end it,
 			// or access would last as long as it does.

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -36,12 +37,27 @@ func Run(cmdStr string) int {
 	for k, v := range addedEnv(os.Environ(), parentEnviron()) {
 		env[k] = v
 	}
-	return exchange(c, start(proto.Start{
-		Cmd:        rw.Cmd,
-		Cwd:        cwd,
-		Env:        env,
-		CaptureCwd: rw.CwdFile != "",
-	}), rw.CwdFile)
+	st := start(proto.Start{Cmd: rw.Cmd, Cwd: cwd, Env: env, CaptureCwd: rw.CwdFile != "", RmGuard: sendRmGuard(rw.RmGuard)})
+	// Only Claude's Bash tracks the working directory: hooks, statusLine and
+	// MCP servers are not Claude's to correct.
+	var named []serverPath
+	if st.CaptureCwd {
+		named = serverPaths(rw.User, os.Getenv("HOME"), os.Getenv("CLAUDE_CONFIG_DIR"))
+		for _, p := range named {
+			st.ServerPaths = append(st.ServerPaths, p.There)
+		}
+	}
+	ex := exchange(c, st, rw.CwdFile)
+	if st.RmGuard != nil {
+		settleRmGuard(st.RmGuard.ID, ex.RmGuardSettled)
+	}
+	for _, p := range named {
+		if slices.Contains(ex.Missing, p.There) {
+			fmt.Fprintf(os.Stderr, "rcc: this command ran on the user's computer; %s is on the server: open it with Read\n", p.Path)
+			break
+		}
+	}
+	return ex.Code
 }
 
 // dialAgent opens a connection to the agent on A (one per command).
@@ -52,7 +68,7 @@ func dialAgent() (*proto.Conn, io.Closer, error) {
 	}
 	nc, err := dial(addr)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot reach rcc on the local machine (%s): %v", addr, err)
+		return nil, nil, fmt.Errorf("cannot reach rcc on the user's computer (%s): %v", addr, err)
 	}
 	return proto.NewConn(nc), nc, nil
 }
@@ -87,11 +103,12 @@ func forwardSignals(c *proto.Conn) (stop func()) {
 	return func() { signal.Stop(sigs) }
 }
 
-// exchange sends st, relays stdin, signals and output, and returns the exit
-// code. cwdFile, if set, receives the command's final directory.
-func exchange(c *proto.Conn, st proto.Start, cwdFile string) int {
+// exchange sends st, relays stdin, signals and output, and returns how the
+// command ended. cwdFile, if set, receives the command's final directory.
+func exchange(c *proto.Conn, st proto.Start, cwdFile string) proto.Exit {
+	failed := func(format string, args ...any) proto.Exit { return proto.Exit{Code: fail(format, args...)} }
 	if err := c.WriteJSON(proto.TStart, st); err != nil {
-		return fail("send: %v", err)
+		return failed("send: %v", err)
 	}
 	// Signals stay caught until the shim exits: one arriving after the
 	// command ended must not change the exit code.
@@ -105,7 +122,7 @@ func exchange(c *proto.Conn, st proto.Start, cwdFile string) int {
 	for {
 		f, err := c.Read()
 		if err != nil {
-			return fail("connection to local machine lost: %v", err)
+			return failed("the connection to the user's computer was lost: %v", err)
 		}
 		switch f.Type {
 		case proto.TStdout:
@@ -113,17 +130,17 @@ func exchange(c *proto.Conn, st proto.Start, cwdFile string) int {
 		case proto.TStderr:
 			os.Stderr.Write(f.Payload)
 		case proto.TError:
-			return fail("%s", f.Payload)
+			return failed("%s", f.Payload)
 		case proto.TExit:
 			var ex proto.Exit
 			if err := json.Unmarshal(f.Payload, &ex); err != nil {
-				return fail("bad exit frame: %v", err)
+				return failed("bad exit frame: %v", err)
 			}
 			if cwdFile != "" && ex.Cwd != "" {
 				// Same semantics as `pwd -P >| FILE`.
 				os.WriteFile(cwdFile, []byte(ex.Cwd+"\n"), 0o600)
 			}
-			return ex.Code
+			return ex
 		}
 	}
 }

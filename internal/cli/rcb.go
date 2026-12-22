@@ -8,10 +8,10 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"remote-cc/internal/rcb"
 	"remote-cc/internal/remote"
+	"remote-cc/internal/table"
 )
 
 func runRCBLogin(in *invocation) int {
@@ -23,14 +23,14 @@ func runRCBLogin(in *invocation) int {
 	if tok == "" {
 		name, _ := os.Hostname()
 		if tok, err = rcb.Connect(u, "client", name, func(code, link string) {
-			fmt.Fprintf(os.Stderr, "Approve this computer in remote-claude-browser (you need to be logged in there):\n\n  %s\n\n  connection code: %s\n\nwaiting for approval …\n", link, code)
+			fmt.Fprintf(os.Stderr, "rcc: approve this computer in remote-claude-browser (log in there first):\n\n  %s\n\n  connection code: %s\n\nrcc: waiting for approval …\n", link, code)
 			openBrowser(link)
 		}); err != nil {
 			return fail(err)
 		}
 	}
 	if !strings.HasPrefix(tok, "rcck_") {
-		return fail(errors.New("that is not a client token (they start with rcck_)"))
+		return fail(errors.New("RCC_RCB_TOKEN is not a client token (they start with rcck_)"))
 	}
 	l := rcb.Link{URL: u, Token: tok}
 	ps, err := rcb.Profiles(l)
@@ -40,7 +40,9 @@ func runRCBLogin(in *invocation) int {
 	if err := rcb.Save(l); err != nil {
 		return fail(err)
 	}
-	fmt.Printf("linked to %s: %d profile(s)\n  %s rcb profiles            # list them\n  %s rcb use PROFILE         # in a project directory; then just: %s\n", u, len(ps), remote.Prog, remote.Prog, remote.Prog)
+	fmt.Printf("This computer is linked to %s: %d profile(s).\n", u, len(ps))
+	next(def{remote.Prog + " rcb profiles", "list them"},
+		def{remote.Prog + " rcb use PROFILE", "use one, in a project directory"})
 	return 0
 }
 
@@ -62,7 +64,6 @@ func runRCBUse(in *invocation) int {
 	}
 	var p rcb.Profile
 	if len(in.pos) == 0 {
-		fmt.Fprintln(os.Stderr, "your profiles:")
 		p, err = pickProfile(ps)
 	} else {
 		p, err = chooseProfile(ps, in.pos[0])
@@ -90,9 +91,9 @@ func runRCBUse(in *invocation) int {
 	if err := rcb.Remember(cwd, rcb.Use{Profile: p.ID, Server: host}); err != nil {
 		return fail(err)
 	}
-	fmt.Printf("%s now runs as profile %s on %s.\n", cwd, p.Label(), host)
-	fmt.Printf("  first time: %s account login --rcb %s     # sign in once, in the profile's browser\n", remote.Prog, p.ID)
-	fmt.Printf("  then:       %s                     # here and in subdirectories\n", remote.Prog)
+	fmt.Printf("%s now uses profile %s on %s.\n", cwd, p.Label(), host)
+	next(def{remote.Prog + " account login", "sign in to Claude in the profile's browser (once)"},
+		def{remote.Prog, "start Claude Code, here and in subdirectories"})
 	return 0
 }
 
@@ -101,10 +102,13 @@ func runRCBProfiles(*invocation) int {
 	if err != nil {
 		return fail(err)
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "#\tID\tNAME\tCLAUDE ACCOUNT\tNODE\tEXIT\tTIME ZONE")
+	if len(ps) == 0 {
+		fmt.Println("no profiles yet: create one in remote-claude-browser")
+		return 0
+	}
+	var rows [][]string
 	for i, p := range ps {
-		node, ip, tz := "-", "-", "-"
+		node, ip, tz := "", "", ""
 		if p.Node != nil {
 			node = p.Node.Name
 		}
@@ -112,15 +116,12 @@ func runRCBProfiles(*invocation) int {
 			ip, tz = p.Exit.IP, p.Exit.TimeZone
 		}
 		email := p.Email
-		switch {
-		case p.Unavailable:
+		if p.Unavailable {
 			email += " (unavailable)"
-		case email == "":
-			email = "-"
 		}
-		fmt.Fprintln(tw, strings.Join([]string{strconv.Itoa(i + 1), p.ID, p.Name, email, node, ip, tz}, "\t"))
+		rows = append(rows, []string{strconv.Itoa(i + 1), p.ID, p.Name, email, node, ip, tz})
 	}
-	tw.Flush()
+	table.Print(os.Stdout, []string{"#", "ID", "NAME", "EMAIL", "NODE", "EXIT", "TIME ZONE"}, rows)
 	return 0
 }
 

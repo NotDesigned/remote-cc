@@ -63,6 +63,7 @@ exec tar -cf - .`)
 		return err
 	}
 	n, err := untar(out, dst)
+	out.Close() // after a failure here, the server's side must not wait to send the rest
 	if werr := c.Wait(); err == nil && werr != nil {
 		err = werr
 	}

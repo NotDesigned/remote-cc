@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"remote-cc/internal/remote"
 )
 
 // apiError is the workbench's error body.
@@ -67,7 +69,7 @@ func call(base, token, method, path string, in, out any) (int, error) {
 		json.Unmarshal(b, &e)
 		switch {
 		case resp.StatusCode == http.StatusUnauthorized && token != "":
-			err = errors.New("remote-claude-browser no longer accepts this machine's connection; run: rcb login URL")
+			err = fmt.Errorf("remote-claude-browser no longer accepts this computer's connection; run: %s rcb login URL", remote.Prog)
 		case e.Message != "":
 			err = errors.New(e.Message)
 		default:

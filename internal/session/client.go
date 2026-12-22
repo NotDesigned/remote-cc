@@ -110,12 +110,12 @@ func (e *StartError) Unwrap() error { return e.Err }
 type Terminal interface {
 	MakeRaw() (restore func(), err error)
 	Size() (Size, bool)
-	// Resized delivers a value when the window size changes.
-	Resized() <-chan struct{}
+	// WatchSize calls changed when the window size changes, until stop is
+	// closed.
+	WatchSize(stop <-chan struct{}, changed func(Size))
 }
 
-// Run runs the session until Claude Code exits and returns its exit code.
-func Run(cfg ClientConfig) (int, error) {
+func (cfg *ClientConfig) setDefaults() {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
@@ -136,6 +136,21 @@ func Run(cfg ClientConfig) (int, error) {
 	if cfg.QuietAfter == 0 {
 		cfg.QuietAfter = DefaultQuietAfter
 	}
+}
+
+// size is this terminal's size, or a plain one.
+func (cfg *ClientConfig) size() Size {
+	if cfg.Terminal != nil {
+		if s, ok := cfg.Terminal.Size(); ok {
+			return s
+		}
+	}
+	return Size{Rows: 24, Cols: 80}
+}
+
+// Run runs the session until Claude Code exits and returns its exit code.
+func Run(cfg ClientConfig) (int, error) {
+	cfg.setDefaults()
 	tr, err := cfg.Connect(true)
 	if err != nil {
 		return 1, err
@@ -149,9 +164,9 @@ func Run(cfg ClientConfig) (int, error) {
 	// A new network (Wi-Fi switch, VPN) probably took the connection
 	// with it: check it now rather than after the silence timeout.
 	netChanged := make(chan struct{}, 1)
-	stopWatch := make(chan struct{})
-	defer close(stopWatch)
-	go watchNetwork(stopWatch, cfg.NetworkEvery, func() {
+	ended := make(chan struct{})
+	defer close(ended)
+	go watchNetwork(ended, cfg.NetworkEvery, func() {
 		cfg.Logf("network changed")
 		link.Probe()
 		select {
@@ -174,40 +189,13 @@ func Run(cfg ClientConfig) (int, error) {
 	}
 	defer mux.Close()
 
-	open := func(kind byte) (*yamux.Stream, error) {
-		st, err := mux.OpenStream()
-		if err == nil {
-			_, err = st.Write([]byte{kind})
-		}
-		return st, err
-	}
-	fs, err := open(kindFiles)
-	if err != nil {
-		return 1, err
-	}
-	go cfg.Files(fs)
-	for _, dir := range cfg.Extra {
-		es, err := mux.OpenStream()
-		if err == nil {
-			_, err = es.Write(append([]byte{kindExtra}, dir+"\n"...))
-		}
-		if err != nil {
-			return 1, err
-		}
-		go cfg.ExtraFiles(dir, es)
-	}
-	ts, err := open(kindTerminal)
+	ts, err := openStreams(mux, cfg)
 	if err != nil {
 		return 1, err
 	}
 	pc := proto.NewConn(ts)
-	size := Size{Rows: 24, Cols: 80}
-	if cfg.Terminal != nil {
-		if s, ok := cfg.Terminal.Size(); ok {
-			size = s
-		}
-	}
-	if err := pc.WriteJSON(tOpen, Open{Size: size, Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin, Ports: cfg.Ports, IDE: cfg.IDE, Files: cfg.RunFiles}); err != nil {
+	if err := pc.WriteJSON(tOpen, Open{Size: cfg.size(), Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin,
+		Ports: cfg.Ports, IDE: cfg.IDE, Files: cfg.RunFiles}); err != nil {
 		return 1, err
 	}
 	go cfg.Commands(daemonStreams(mux, cfg.Ports, cfg.Logf))
@@ -216,13 +204,7 @@ func Run(cfg ClientConfig) (int, error) {
 		if restore, err := cfg.Terminal.MakeRaw(); err == nil {
 			defer restore()
 		}
-		go func() {
-			for range cfg.Terminal.Resized() {
-				if s, ok := cfg.Terminal.Size(); ok {
-					pc.WriteJSON(tResize, s)
-				}
-			}
-		}()
+		go cfg.Terminal.WatchSize(ended, func(s Size) { pc.WriteJSON(tResize, s) })
 	}
 
 	gate := newCtrlC()
@@ -390,6 +372,31 @@ type result struct {
 	err  error
 }
 
+// openStreams opens the session's streams: the files of the project directory
+// and of each of Extra, served from here on, and the terminal, returned.
+func openStreams(mux *yamux.Session, cfg ClientConfig) (terminal *yamux.Stream, err error) {
+	open := func(start string) (*yamux.Stream, error) {
+		st, err := mux.OpenStream()
+		if err == nil {
+			_, err = io.WriteString(st, start)
+		}
+		return st, err
+	}
+	files, err := open(string(kindFiles))
+	if err != nil {
+		return nil, err
+	}
+	go cfg.Files(files)
+	for _, dir := range cfg.Extra {
+		st, err := open(string(kindExtra) + dir + "\n")
+		if err != nil {
+			return nil, err
+		}
+		go cfg.ExtraFiles(dir, st)
+	}
+	return open(string(kindTerminal))
+}
+
 // daemonStreams sorts the streams the daemon opens: connections to a
 // forwarded port go to that port here (only one of ports); the rest, the
 // commands, are what the returned listener accepts.
@@ -399,7 +406,6 @@ func daemonStreams(mux *yamux.Session, ports []int, logf func(string, ...any)) n
 		for {
 			st, err := mux.AcceptStream()
 			if err != nil {
-				close(l.conns)
 				return
 			}
 			go func() {
@@ -409,26 +415,35 @@ func daemonStreams(mux *yamux.Session, ports []int, logf func(string, ...any)) n
 					return
 				}
 				if k[0] != kindForward {
-					l.conns <- &peeked{Stream: st, first: k[0]}
+					select {
+					case l.conns <- &peeked{Stream: st, first: k[0]}:
+					case <-mux.CloseChan():
+						st.Close()
+					}
 					return
 				}
-				line, err := readLine(st, 16)
-				port, perr := strconv.Atoi(line)
-				if err != nil || perr != nil || !slices.Contains(ports, port) {
-					st.Close()
-					return
-				}
-				c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", line), 10*time.Second)
-				if err != nil {
-					logf("forward to port %d here: %v", port, err)
-					st.Close()
-					return
-				}
-				splice(st, c)
+				forwardHere(st, ports, logf)
 			}()
 		}
 	}()
 	return l
+}
+
+// forwardHere connects a kindForward stream to its port on this computer.
+func forwardHere(st *yamux.Stream, ports []int, logf func(string, ...any)) {
+	line, err := readLine(st, 16)
+	port, perr := strconv.Atoi(line)
+	if err != nil || perr != nil || !slices.Contains(ports, port) {
+		st.Close()
+		return
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", line), 10*time.Second)
+	if err != nil {
+		logf("forward to port %d here: %v", port, err)
+		st.Close()
+		return
+	}
+	splice(st, c)
 }
 
 // streamListener hands out the command streams daemonStreams sorted out.
@@ -438,11 +453,12 @@ type streamListener struct {
 }
 
 func (l *streamListener) Accept() (net.Conn, error) {
-	c, ok := <-l.conns
-	if !ok {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.mux.CloseChan():
 		return nil, net.ErrClosed
 	}
-	return c, nil
 }
 
 func (l *streamListener) Close() error   { return l.mux.Close() }

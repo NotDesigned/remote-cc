@@ -1,0 +1,19 @@
+# What everything that publishes needs first: CI passed on the commit.
+name: gate
+
+on:
+  workflow_call:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  ci-passed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/ci-passed.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

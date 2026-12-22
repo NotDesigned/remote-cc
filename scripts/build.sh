@@ -32,7 +32,7 @@ done
     d=$(go list -m -f '{{.Dir}}' "$m")
     printf '\n==== %s %s\n\n' "$m" "$(go list -m -f '{{.Version}}' "$m")"
     cat "$d/LICENSE"
-    [ -f "$d/PATENTS" ] && { printf '\n'; cat "$d/PATENTS"; }
+    if [ -f "$d/PATENTS" ]; then printf '\n'; cat "$d/PATENTS"; fi
   done
 } > dist/THIRD_PARTY_LICENSES.txt
 cp LICENSE dist/LICENSE.txt

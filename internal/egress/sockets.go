@@ -46,6 +46,10 @@ type Reply struct {
 	DNS   string `json:"dns,omitempty"`
 }
 
+// maxRequests is how many of a user's requests are served at once; more wait
+// in their socket's queue.
+const maxRequests = 16
+
 // privateSockDir, inside UsersDir and never a user's, is where sockets are
 // made before they move into a user's directory.
 const privateSockDir = ".sockets"
@@ -170,12 +174,17 @@ func (d *Daemon) listen(user, path string) (*userSocket, error) {
 }
 
 func (d *Daemon) serve(user string, l *net.UnixListener) {
+	slots := make(chan struct{}, maxRequests)
 	for {
+		slots <- struct{}{}
 		c, err := l.AcceptUnix()
 		if err != nil {
 			return
 		}
-		go d.handle(user, c)
+		go func() {
+			defer func() { <-slots }()
+			d.handle(user, c)
+		}()
 	}
 }
 

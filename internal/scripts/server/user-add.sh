@@ -1,6 +1,9 @@
 # shellcheck shell=sh
 # Creates a user (or adds keys to one): container rcc-NAME, gateway account.
+# An existing container is brought up to date, or stays pending while sessions
+# run in it (WORKER_B64 then does it).
 : "${DIR:?}" "${NAME:?}" "${KEYS_B64?}" "${COMPOSE_B64:?}"
+lock_server
 load_server
 valid_name "$NAME" || { echo "rcc: invalid user name $NAME" >&2; exit 2; }
 u="$DATA/users/$NAME"; k="$DATA/keys/$NAME"
@@ -11,8 +14,7 @@ umask 022
 # entrypoint, the key file by add_keys below.
 mkdir -p "$u/root" "$u/ssh" "$k" "$DIR/users/$NAME"
 chmod 700 "$u" "$u/root" "$u/ssh"; chmod 755 "$k"
-printf '%s' "$COMPOSE_B64" | base64 -d > "$DIR/users/$NAME/compose.yml"
-cat > "$DIR/users/$NAME/.env" <<ENV
+replace_file "$DIR/users/$NAME/.env" <<ENV
 RCC_NAME=rcc-$NAME
 RCC_DATA=$u
 RCC_KEYS=$k
@@ -22,17 +24,22 @@ RCC_EGRESS_DIR=$DATA/egress/users/$NAME
 COMPOSE_PROJECT_NAME=rcc-$NAME
 ENV
 mkdir -p "$DATA/egress/users/$NAME"
-# rcc <= 0.4.0 ran user containers under the project name "NAME": recreate.
-proj=$(compose_project "rcc-$NAME")
-if [ -n "$proj" ] && [ "$proj" != "rcc-$NAME" ]; then docker rm -f "rcc-$NAME" >/dev/null; fi
 if ! user_names | grep -qx "$NAME"; then
-  { user_names; echo "$NAME"; } | replace_file "$DATA/gateway/etc/users"
+  { user_names; echo "$NAME"; } | set_users
 fi
 docker exec "$GW" rcc-gateway-sync >&2
-cd "$DIR/users/$NAME" && docker compose up -d --pull missing --quiet-pull >&2
-wait_up "rcc-$NAME" "$GW" || { docker compose logs --tail 30 >&2; exit 4; }
-keys=$(printf '%s' "$KEYS_B64" | base64 -d | add_user_keys "$NAME")
+compose=$(printf '%s' "$COMPOSE_B64" | base64 -d)
+if user_current "$NAME" "$compose" "$(image_id "$IMAGE")"; then
+  ensure_up "rcc-$NAME"
+else
+  renew_user "$NAME" "$compose"
+fi
+start_worker
+[ -z "$failed" ] || exit 4
+[ -z "$pending" ] || echo "rcc: sessions run in rcc-$NAME; it gets the server's current version once they end" >&2
+wait_up "rcc-$NAME" "$GW" || { docker logs --tail 30 "rcc-$NAME" >&2; exit 4; }
+printf '%s' "$KEYS_B64" | base64 -d | add_user_keys "$NAME"
 echo "port=$PORT"
 echo "gwkey=$(hostkey "$GW")"
 echo "ukey=$(hostkey "rcc-$NAME")"
-echo "$keys"
+echo "keys=$(count_keys "rcc-$NAME")"

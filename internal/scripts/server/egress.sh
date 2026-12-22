@@ -4,6 +4,7 @@
 # line) and runs each granted node in a network namespace of its own. Each
 # user gets <data>/egress/users/<user>, where it serves that user's socket.
 : "${DIR:?}" "${URL:?}" "${EIMAGE?}" "${COMPOSE_B64:?}" "${COMPOSE_USER_B64:?}"
+lock_server
 load_server
 IFS= read -r TOKEN || true
 case "$TOKEN" in
@@ -21,6 +22,9 @@ eimage=${EIMAGE:-ghcr.io/notdesigned/remote-cc-egress:latest}
 old=$(cat "$e/token" "$e/compose.yml" "$e/.env" 2>/dev/null || true)
 # Limits an admin set in .env (RCC_EGRESS_MAX_NODES…) survive a reinstall.
 limits=$(grep '^RCC_EGRESS_MAX_NODES' "$e/.env" 2>/dev/null || true)
+recreate=0
+[ ! -f "$e/update-pending" ] || recreate=1
+mark_pending egress   # until it runs with what is written now
 printf '%s\n' "$TOKEN" > "$e/token"
 printf '%s' "$COMPOSE_B64" | base64 -d > "$e/compose.yml"
 cat > "$e/.env" <<ENV
@@ -35,19 +39,19 @@ for n in $(user_names); do
   mkdir -p "$DATA/egress/users/$n"
 done
 # compose --pull missing never fetches a newer :latest; pull it here.
-docker pull -q "$eimage" >/dev/null 2>&1 || echo "rcc: warning: could not pull $eimage; using the local image" >&2
-latest=$(docker image inspect -f '{{.Id}}' "$eimage" 2>/dev/null || true)
-recreate=1
-if [ "$old" = "$(cat "$e/token" "$e/compose.yml" "$e/.env")" ] &&
-  [ "$(docker inspect -f '{{.Image}}' "$NET-egress" 2>/dev/null)" = "$latest" ] &&
-  running "$NET-egress"; then
-  recreate=0
+latest=$(pull_image "$eimage")
+if [ "$old" != "$(cat "$e/token" "$e/compose.yml" "$e/.env")" ] ||
+  [ "$(docker inspect -f '{{.Image}}' "$NET-egress" 2>/dev/null)" != "$latest" ] ||
+  ! running "$NET-egress"; then
+  recreate=1
 fi
 if [ "$recreate" = 1 ]; then
   recreate_egress
   echo "recreated=1"
   # The daemon exits at once on a bad configuration; give it the time to.
   sleep 2
+else
+  rm -f "$e/update-pending"
 fi
 if ! running "$NET-egress"; then
   docker logs --tail 20 "$NET-egress" >&2 || true
@@ -55,9 +59,7 @@ if ! running "$NET-egress"; then
 fi
 # Users whose container lacks this user's own egress mount (it predates the
 # egress host, or an older setup mounted another dir) get it now, unless a
-# session is running there (recreating would cut it off): then it is marked
-# pending and gets it once its sessions end (see lib/docker.sh).
-attached=""; busy=""
+# session is running there: then it gets it once its sessions end.
 user_compose=$(printf '%s' "$COMPOSE_USER_B64" | base64 -d)
 for n in $(user_names); do
   want="$DATA/egress/users/$n"
@@ -65,13 +67,11 @@ for n in $(user_names); do
   [ -d "$DIR/users/$n" ] || continue
   # .env first, even while busy: the next recreate (server update) uses it.
   env_set "$DIR/users/$n/.env" RCC_EGRESS_DIR "$want"
-  printf '%s\n' "$user_compose" > "$DIR/users/$n/compose.yml"
-  if claim_user "$n" >/dev/null; then
-    recreate_user "$n" && attached="$attached $n"
-  else
-    mark_pending "$n"; busy="$busy $n"
-  fi
+  renew_user "$n" "$user_compose"
 done
 start_worker
-echo "attached=$attached"
-echo "busy=$busy"
+# shellcheck disable=SC2154 # set by renew_user (lib/docker.sh)
+echo "attached=$updated"
+# shellcheck disable=SC2154
+echo "busy=$pending"
+if [ -n "$failed" ]; then echo "rcc: recreating failed:$failed (see the docker output above)" >&2; exit 4; fi

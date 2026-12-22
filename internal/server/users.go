@@ -6,12 +6,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"remote-cc/internal/remote"
 	"remote-cc/internal/scripts"
 	"remote-cc/internal/sshconf"
+	"remote-cc/internal/table"
 )
 
 // UserAdd creates a user (or adds keys to one). Without keys it prints an
@@ -166,9 +166,8 @@ func UserList(c Config) error {
 
 // printUsers prints user-list.sh's output as a table.
 func printUsers(w io.Writer, out, dest string) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "USER\tCONTAINER\tKEYS\tACTIVE SESSIONS\tDATA\tUPDATE")
-	n, pending, egress := 0, false, false
+	var rows [][]string
+	pending, egress := false, false
 	for _, l := range strings.Split(out, "\n") {
 		if l == "egress=pending" {
 			egress = true
@@ -176,15 +175,14 @@ func printUsers(w io.Writer, out, dest string) {
 		if v, ok := strings.CutPrefix(l, "user="); ok {
 			f := strings.Split(v, "|")
 			for len(f) < 6 {
-				f = append(f, "-")
+				f = append(f, "")
 			}
 			pending = pending || f[5] == "pending"
-			fmt.Fprintln(tw, strings.Join(f, "\t"))
-			n++
+			rows = append(rows, f)
 		}
 	}
-	tw.Flush()
-	if n == 0 {
+	table.Print(w, []string{"USER", "CONTAINER", "KEYS", "ACTIVE SESSIONS", "DATA", "UPDATE"}, rows)
+	if len(rows) == 0 {
 		fmt.Fprintf(w, "no users yet: %s server user add %s <name>\n", remote.Prog, dest)
 	}
 	if pending {

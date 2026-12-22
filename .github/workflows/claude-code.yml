@@ -1,0 +1,25 @@
+# Proposes Claude Code's new stable versions for the server image.
+name: claude code version
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write        # start CI on the branch
+  contents: write
+  issues: write
+
+concurrency: claude-code-version
+
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: ./scripts/claude-code.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

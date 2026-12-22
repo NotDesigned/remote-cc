@@ -2,3 +2,4 @@
 /dist/
 *.sock
 /internal/embedded/shims/rcc-shim-*
+__pycache__/

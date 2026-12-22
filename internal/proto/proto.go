@@ -57,11 +57,24 @@ type Start struct {
 	// Paths are the indexes in Argv[1:] of the arguments that are file
 	// paths (rg only; mapped to the local form on Windows).
 	Paths []int `json:"paths,omitempty"`
+	// ServerPaths are paths on B that Cmd names ("~/…": in A's home). If the
+	// command fails, Exit.Missing tells which of them A does not have.
+	ServerPaths []string `json:"serverPaths,omitempty"`
+	// RmGuard is Claude Code's own check before rm, which Cmd expects at
+	// $RCC_RM_GUARD/rm.
+	RmGuard *RmGuard `json:"rmGuard,omitempty"`
+}
+
+// RmGuard is a script that Claude Code puts before rm on PATH.
+type RmGuard struct {
+	ID     string `json:"id"`               // a hash, in hex
+	Script string `json:"script,omitempty"` // until Exit.RmGuardSettled
+	Home   string `json:"home"`             // B's home, which the script names
 }
 
 // RgMissing is the agent's error when an rg Argv cannot run because the
-// local machine has no rg; the shim then searches on B.
-const RgMissing = "rg is not installed on the local machine"
+// user's computer has no rg; the shim then searches on B.
+const RgMissing = "rg is not installed on the user's computer"
 
 // Signal names are portable ("INT", "TERM", "HUP", "KILL").
 type Signal struct {
@@ -69,9 +82,12 @@ type Signal struct {
 }
 
 type Exit struct {
-	Code   int    `json:"code"`
-	Signal string `json:"signal,omitempty"`
-	Cwd    string `json:"cwd,omitempty"`
+	Code    int      `json:"code"`
+	Signal  string   `json:"signal,omitempty"`
+	Cwd     string   `json:"cwd,omitempty"`
+	Missing []string `json:"missing,omitempty"` // of Start.ServerPaths
+	// RmGuardSettled: the agent keeps Start.RmGuard's script, or never uses it.
+	RmGuardSettled bool `json:"rmGuardSettled,omitempty"`
 }
 
 type Frame struct {
@@ -148,4 +164,45 @@ func (w ChunkWriter) Write(p []byte) (int, error) {
 		p = p[n:]
 	}
 	return total, nil
+}
+
+// Input feeds a program's stdin from a queue, so that a program that does not
+// read it holds up neither the frames behind the input (signals) nor the news
+// that the connection ended. One goroutine uses it.
+type Input struct {
+	queue  chan []byte
+	closed bool
+}
+
+// inputQueue is how many frames may wait (up to 64 KiB each); then Write
+// blocks, and the sender is held back as by the pipe itself.
+const inputQueue = 256
+
+// NewInput writes to w, and closes it after Close.
+func NewInput(w io.WriteCloser) *Input {
+	in := &Input{queue: make(chan []byte, inputQueue)}
+	go func() {
+		defer w.Close()
+		var err error
+		for p := range in.queue {
+			if err == nil { // else the program no longer reads: drop the rest
+				_, err = w.Write(p)
+			}
+		}
+	}()
+	return in
+}
+
+func (in *Input) Write(p []byte) {
+	if !in.closed {
+		in.queue <- p
+	}
+}
+
+// Close ends the input after what is queued.
+func (in *Input) Close() {
+	if !in.closed {
+		in.closed = true
+		close(in.queue)
+	}
 }

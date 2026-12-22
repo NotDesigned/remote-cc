@@ -133,12 +133,17 @@ func (r *nodeRuntime) String() string {
 	return fmt.Sprintf("user %s, node %s", r.key.user, r.node.ID)
 }
 
-func (r *nodeRuntime) start() error {
-	if err := os.MkdirAll(r.dir, 0o700); err != nil {
-		return err
-	}
+func (r *nodeRuntime) start() (err error) {
 	cfg, err := mihomoConfig(r.node, r.dns)
 	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			os.RemoveAll(r.dir)
+		}
+	}()
+	if err := os.MkdirAll(r.dir, 0o700); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(r.dir, "config.json"), cfg, 0o600); err != nil {
@@ -148,7 +153,6 @@ func (r *nodeRuntime) start() error {
 	for _, c := range setupCommands(r.layout) {
 		if err := r.run(c[0], c[1:]...); err != nil {
 			r.teardown()
-			os.RemoveAll(r.dir)
 			return err
 		}
 	}
@@ -181,33 +185,39 @@ func (r *nodeRuntime) markReady(up bool) {
 	}
 }
 
-// supervise keeps Mihomo running and the TUN route in place, with backoff.
+// supervise keeps Mihomo running and the TUN route in place, with backoff. A
+// Mihomo that did not get its route is ended and started again too.
 func (r *nodeRuntime) supervise(ctx context.Context) {
 	defer close(r.stopped)
 	backoff := time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
-		cmd := r.spawn(ctx, r.layout.NS, r.mihomo, "-d", r.dir, "-f", filepath.Join(r.dir, "config.json"))
+		run, end := context.WithCancel(ctx) // of this Mihomo
+		cmd := r.spawn(run, r.layout.NS, r.mihomo, "-d", r.dir, "-f", filepath.Join(r.dir, "config.json"))
 		cmd.Stdout, cmd.Stderr = r.logWriter(), r.logWriter()
 		if err := cmd.Start(); err != nil {
 			log.Printf("%s: mihomo: %v", r, err)
 		} else {
-			done := make(chan struct{})
+			waited := make(chan struct{})
 			go func() {
-				if err := r.waitTun(ctx, done); err == nil {
+				defer close(waited)
+				if err := r.waitTun(run); err == nil {
 					r.markReady(true)
 					log.Printf("%s (%s): up via %s", r, r.node.Name, r.layout.NS)
-				} else if ctx.Err() == nil {
-					log.Printf("%s: %v", r, err)
+				} else if run.Err() == nil {
+					log.Printf("%s: %v; restarting mihomo", r, err)
+					end()
 				}
 			}()
 			err := cmd.Wait()
-			close(done)
+			end()
+			<-waited // it must not report ready after this
 			r.markReady(false)
 			if ctx.Err() == nil {
 				log.Printf("%s: mihomo exited: %v", r, err)
 			}
 		}
+		end()
 		if time.Since(started) > time.Minute {
 			backoff = time.Second
 		}
@@ -220,14 +230,12 @@ func (r *nodeRuntime) supervise(ctx context.Context) {
 }
 
 // waitTun waits for Mihomo's TUN, then makes it the namespace's default route.
-func (r *nodeRuntime) waitTun(ctx context.Context, done <-chan struct{}) error {
+func (r *nodeRuntime) waitTun(ctx context.Context) error {
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-done:
-			return errors.New("mihomo exited")
 		case <-time.After(100 * time.Millisecond):
 		}
 		if r.run("ip", "-n", r.layout.NS, "link", "show", TunDevice) != nil {

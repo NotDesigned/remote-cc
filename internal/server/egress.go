@@ -27,7 +27,7 @@ func Egress(c Config, rcbURL string) error {
 	if token == "" {
 		c.defaults()
 		name := c.publicHost()
-		if c.Name != "remote-cc" {
+		if c.Name != "" && c.Name != defaultName {
 			name += " (" + c.Name + ")"
 		}
 		token, err = rcb.Connect(base, "host", name, func(code, link string) {

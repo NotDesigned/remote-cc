@@ -52,6 +52,12 @@ func (c *Conn) FactsHeld(script string) (map[string]string, *Held, error) {
 	return c.factsHeld(script, 0)
 }
 
+// Hold opens an ssh session that waits for a script (Held.Start).
+func (c *Conn) Hold() (*Held, error) {
+	_, h, err := c.factsHeld("", 0)
+	return h, err
+}
+
 // masterWait is how long a shared ssh connection has to answer the probe.
 // Through a live one the probe takes a few round trips.
 var masterWait = 4 * time.Second
@@ -191,6 +197,17 @@ func newPipe(cmd *exec.Cmd, out io.Reader, in io.WriteCloser) *Pipe {
 
 func (p *Pipe) Read(b []byte) (int, error)  { return p.r.Read(b) }
 func (p *Pipe) Write(b []byte) (int, error) { return p.in.Write(b) }
+
+// Wait waits up to limit until the command has ended and all of its stderr
+// has been written, and tells whether it has.
+func (p *Pipe) Wait(limit time.Duration) bool {
+	select {
+	case <-p.done:
+		return true
+	case <-time.After(limit):
+		return false
+	}
+}
 
 // Close closes stdin; the command gets a second to end before it is killed.
 func (p *Pipe) Close() error {

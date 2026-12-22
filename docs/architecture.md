@@ -2,7 +2,7 @@
 
 > 读者：改 remote-cc 代码的开发者
 
-remote-cc 让运行在服务器容器里的 Claude Code 把命令和文件操作都落在电脑上。本文只描述当前版本的设计；版本历史见 [CHANGELOG.md](../CHANGELOG.md)，带日期的实测和复盘见 [docs/records/](#记录)。
+remote-cc 让运行在服务器容器里的 Claude Code 把命令和文件操作都落在电脑上。本文只描述当前版本的设计；版本历史见 [CHANGELOG.md](../CHANGELOG.md)，带日期的实测和复盘见 [README](../README.md#文档) 的「文档」表。
 
 ## 两条通道
 
@@ -44,7 +44,7 @@ Claude Code 的工具分两类，所以只替换 shell 不够：
 | Claude Code 自己的 git、Glob/Grep 的 `rg`（作用在项目内） | 电脑 | PATH 最前面的 `git`、`rg` 链接（见下文「命令通道」） |
 | 文件工具，项目目录内 / 外 | 电脑上的文件 / 容器里的文件 | 文件通道的同路径挂载 |
 
-hooks 和 statusLine 的命令在电脑上执行，命令里的路径必须在电脑上存在；命令带过去的 `CLAUDE_CONFIG_DIR` 仍是容器里的路径。`remote-cc doctor` 读账号的 `settings.json` 和项目的 `.claude/settings*.json`，命令里出现容器的 home、配置目录、`/root`、`/home` 下的路径而电脑上没有这个文件，或者用了 `$CLAUDE_CONFIG_DIR` 时给出警告；拿不准就不报（`internal/client/doctor.go`）。
+所以 hooks 和 statusLine 命令里的路径必须在电脑上存在。`remote-cc doctor` 在命令里找容器的路径，电脑上没有这个文件时给出警告，拿不准就不报（`internal/client/doctor.go`）。
 
 ## 一次会话
 
@@ -73,7 +73,9 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 1. 把命令串、cwd 和 Claude 为命令设置的变量（`CLAUDE*`、`TERM` 等）发给电脑，还有 shim 的环境比它的父进程启动时多出或改动的变量：Claude Code 经前缀直接启动 stdio MCP 服务器时，父进程就是 Claude Code，这就是服务器配置里的 `env`；在 shell 下（Bash、hooks）几乎没有。容器的 PATH、HOME 不带过去；登录凭据（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY` 等，`internal/shim/shim.go` 的 `secretEnv`）任何会话都不带过去。
 2. 改写命令：去掉加载容器 shell 快照的那一句（电脑上用自己的环境）；Claude 用来追踪 cwd 的 `pwd -P >| <文件>` 改为在电脑上记录，执行完由 shim 写回容器里的原路径。因为是同路径挂载，电脑上的 cwd 在容器里同样有效。
-3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），shim 断开时电脑上结束整个进程组。
+3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），命令还在运行时 shim 断开，电脑上就结束整个进程组；命令正常结束后，它留在后台的进程（`&`）保留到会话结束（Windows 除外）。命令失败、又写了只在容器里才有的配置目录路径时，shim 在 stderr 末尾加一行，说明这个文件在服务器上、要用 Read 打开。
+
+4. 让 Claude Code 自带的 rm 检查（拒绝删除主目录、系统目录等）在电脑上起作用：它是容器里的一个脚本，随会话的第一条命令发到电脑，存在这个会话的临时目录里，保护的主目录换成电脑上的。Windows 上没有这一项。
 
 电脑上用 `bash -c` 执行（不加 `-l`），直接继承启动 remote-cc 时的环境。Windows 上用 Git for Windows 的 bash，避开 `System32\bash.exe`（那是 WSL 的启动器）；命令有自己的隐藏控制台，并先切换到 UTF-8 代码页。
 
@@ -93,7 +95,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 ## 文件通道
 
 - sshfs 跑在 `unshare -m` 创建的私有挂载命名空间里，claude 经 `nsenter` 进入同一个命名空间。容器的全局文件系统视图不受影响，同一路径即使已经存在也不会被覆盖。这要求容器里是 root，并有 `unshare`、`nsenter`。
-- 挂载参数见 `internal/session/daemon_linux.go`：用 `uid`、`gid` 把文件显示为容器当前用户所有；属性缓存 1 秒，「不存在」不缓存（Claude 经 git 在电脑上建好的目录要马上可见），目录缓存 5 秒（一次 READDIR 带回所有条目的属性，关掉会让大目录慢很多）。
+- 挂载参数见 `internal/session/mount_linux.go`：用 `uid`、`gid` 把文件显示为容器当前用户所有；属性缓存 1 秒，「不存在」不缓存（Claude 经 git 在电脑上建好的目录要马上可见），目录缓存 5 秒（一次 READDIR 带回所有条目的属性，关掉会让大目录慢很多）。
 - SFTP 服务支持 posix-rename、statvfs（Linux、macOS）、hardlink，相对链接的目标原样保存，忽略 chown。
 
 ## Claude 账号和历史档案
@@ -121,12 +123,13 @@ remote-cc 以 `claude` 为程序名运行时（`remote-cc claude install` 放的
 - **用户容器**：每个服务器用户一个容器 `rcc-<用户名>`，挂在私有网络上，没有发布的端口。它只挂载自己的数据目录、公钥文件和出口主机 socket 目录。sshd 只允许密钥登录。会话不用任何转发，终端、文件和命令都走那一条 ssh 通道（见上文「两条通道」）。
 - **反向转发**：用户容器的 sshd 仍然只放行 unix socket 的反向转发，供 0.7.0 以前的 remote-cc 和手动调试 `remote-cc serve` 使用（见 [CHANGELOG.md](../CHANGELOG.md)）。设置是 `AllowTcpForwarding remote` 加 `PermitListen none`，因为 `AllowTcpForwarding no` 会连 unix socket 的反向转发一起拒绝。
 - **公钥**：每个服务器用户的公钥在宿主机上只有一份。网关只读地挂载它用于认证；用户容器也用它认证，所以即使绕过网关的路由，别人的容器也不接受这把密钥。
-- **邀请码**：内含一把一次性密钥，分成两半，都带 `expiry-time`。网关这一半在用户容器看不到的 `<数据目录>/invites/<用户名>`，只能跳转到 `rcc-<用户名>:22`；容器这一半只能执行 `rcc-enroll`，没有任何转发。`rcc-enroll` 只接受一行不带选项的公钥，登记后删除这把一次性密钥。
+- **邀请码**：内含一把一次性密钥，分成两半，都带 `expiry-time`。网关这一半在用户容器看不到的 `<数据目录>/invites/<用户名>`，只能跳转到 `rcc-<用户名>:22`；容器这一半只能执行 `rcc-enroll`，没有任何转发。`rcc-enroll` 只接受一行不带选项的公钥，登记后删除这把一次性密钥；它在读到公钥之后才加锁核对邀请码，所以提前连上、一直不断开的连接也不能多登记一把。
 - **compose 项目名**：每个容器显式使用项目名 `rcc-<用户名>`，网关使用实例的网络名；所有操作前检查同名容器是否属于本实例，从不使用 `--remove-orphans`。
 - **更新不断会话**（操作见 [deploy/README.md](../deploy/README.md#更新)）：
   - 网关不保存会话状态，主机密钥在数据目录里，重建后指纹不变；经过它的会话像普通断线一样自动连上新网关，所以 `server update` 有会话时也照样重建网关。
-  - 用户容器里有会话时不重建：新的 compose 文件和 `.env` 先写好，宿主机上记一个待更新标记（位置见 [deploy/README.md](../deploy/README.md#目录)），容器里放 `/run/rcc-update-pending`，新会话启动时提示一行。出口主机同理，只在有 `--rcb` 会话时推迟。
-  - 宿主机上的后台进程（`pending-worker.sh`，有 systemd 时是临时单元 `rcc-pending-<实例名>`）每 5 秒看一次，容器里没有会话了就重建它，全部完成后退出。电脑上的 remote-cc 碰不到宿主机，所以「最后一个会话结束」和「下一个会话开始」都靠这个进程，而不是靠会话本身。
+  - 每次重建前先在宿主机上写待更新标记，再写新的 compose 文件，新容器起来后才删掉标记。所以重建失败或脚本中途断开都不会被忘记，下一次 `server update` 接着做。
+  - 用户容器里有会话时不重建，标记留着，新会话启动时提示一行。出口主机同理，只在有 `--rcb` 会话时推迟。
+  - 宿主机上的后台进程（`pending-worker.sh`，有 systemd 时是临时单元 `rcc-pending-<实例名>`）每 5 秒看一次，容器里没有会话了就重建它，失败的过一分钟再试，全部完成后退出。电脑上的 remote-cc 碰不到宿主机，所以这件事不能靠会话本身。
   - 竞争：会话启动（`client/session.sh`）从检查到守护进程起来之间持有容器里的 `/run/rcc-start.lock`；重建前在同一把锁下数会话，为零才写 `/run/rcc-updating`，之后启动的会话被挡回，电脑上的 remote-cc 提示一行，等新容器起来后在新容器上启动。`/run` 不随容器保留，标记随重建消失。
 
 <a id="egress"></a>
@@ -147,7 +150,7 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **会话授权**：出口主机手里没有节点列表。每次启动会话，remote-cc 用客户端令牌向 RCB 要一份会话授权，经用户容器交给 `rcc-egress`；`rcc-egress` 用主机令牌向 RCB 兑换，得到这个节点的完整配置。授权的内容、有效期和兑换规则由 RCB 定义，见 [RCB：会话授权](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#grants) 和 [RCB：接口](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#api)。
 - **命名空间**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间，各有自己的 Mihomo，不同服务器用户即使用同一个节点也不共用连接和 DNS 缓存。命名空间里唯一的默认路由是连到节点的 Mihomo TUN；只有 Mihomo 自己的连接（带路由标记）能用通往外网的 veth，防火墙拒绝其他一切，所以 Mihomo 停止时命名空间没有任何出口，不会退回直连。DNS 由 TUN 接管，经节点解析；IPv6 只允许 Mihomo 自己使用（`internal/egress/netns.go`）。数量上限见 [deploy/README.md](../deploy/README.md#egress-host)。
 - **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、WebFetch、http 类 MCP 服务器和遥测都只能经节点出网。Bash 命令、hooks、stdio MCP 服务器和文件照常在电脑上，用电脑的网络，登录凭据不带过去（见上文[命令通道](#命令通道)）。`--rcb` 会话不转发电脑上的端口（见下文「代替 claude」）：claude 所在的命名空间里只有通往节点的路。
-- **socket**：每个用户容器只挂载自己的 `<数据目录>/egress/users/<用户名>`。socket 先在只有 `rcc-egress` 能写的目录里建好，再移进去，用户放进去的符号链接不会被跟随。
+- **socket**：每个用户容器只挂载自己的 `<数据目录>/egress/users/<用户名>`。socket 先在只有 `rcc-egress` 能写的目录里建好，再移进去，用户放进去的符号链接不会被跟随。每个用户同时只处理有限个请求（`internal/egress/sockets.go` 的 `maxRequests`），多的排队。
 - **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
 - 会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、为新节点腾位置时被停止，或出口主机重启。
 
@@ -157,7 +160,8 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **服务器用户之间**：每个服务器用户有自己的容器，也就有自己的 root、Claude 账号和历史档案。网关只放行用户自己的容器，用户容器只接受这个用户的公钥。同一个服务器用户的几台电脑共用一个容器，Claude 账号分开只是为了不混用，不是安全边界。
 - **容器权限**：sshfs（项目目录）、`unshare`/`nsenter`（私有挂载命名空间）和进入 `--rcb` 会话的网络命名空间，都需要 `/dev/fuse`、`CAP_SYS_ADMIN`，并且要关掉 Docker 默认的 AppArmor 限制（默认规则禁止 mount）。不需要的 `NET_RAW`（伪造同一网络上别的容器的报文）和 `MKNOD`（创建设备文件）被去掉；不用 `--privileged`，不挂载宿主机的其他目录。
 - **容器边界因此变弱**：用户是容器里的 root，又有 `CAP_SYS_ADMIN`、没有 AppArmor，容器和宿主机之间只剩 Docker 默认的 seccomp 规则和命名空间。内核漏洞或配置不当（例如宿主机用 cgroup v1）时，用户有可能逃出容器、成为宿主机的 root。所以服务器用户之间的隔离只适合彼此大致可信的人（同一个团队），不能当作抵御恶意用户的安全边界。要更强的隔离，部署者可以给 Docker 开启 `userns-remap`（容器里的 root 映射成宿主机上的普通用户；数据目录的属主要随之改成映射后的用户，remote-cc 不自动处理），或者给不可信的人一台单独的宿主机。
-- **宿主机上的脚本不碰容器能写的文件**：管理命令以宿主机 root 执行，而用户的公钥目录、`/root` 和 `/etc/ssh/keys` 是挂进容器、容器里的 root 能写的宿主机目录（网关的目录同理）。这些目录里的文件只在对应容器里经 `docker exec` 读写，宿主机只创建挂载点本身，所以容器里放的符号链接、FIFO 或设备文件只能指向容器自己的文件（`internal/scripts/lib/docker.sh`）。
+- **宿主机上的脚本不信任容器**（`internal/scripts/lib/docker.sh`）：管理命令以宿主机 root 执行，而用户的公钥目录、`/root`、`/etc/ssh/keys` 和网关的目录是容器里的 root 能写的宿主机目录。这些目录里的文件只在对应容器里经 `docker exec` 读写，所以容器里放的符号链接、FIFO 或设备文件只能指向容器自己的文件；只有网关的用户名单由宿主机读写，逐行检查，整个文件换掉。容器里的命令输出什么都只当数据，按格式检查；它不返回时 60 秒后放弃，不拖住别的用户。
+- **管理命令之间**：每台服务器一把锁，两个管理员或后台进程同时操作时排队。
 - **邀请码**：一次性、有时限；网关一半和容器一半分开存放，未使用的邀请码不能打开任何转发。用户自己发的邀请码由 `rcc-self-invite` 写入，只接受调用者自己的账号和一把 ed25519 公钥，有效期和未用邀请码的数量都有上限（见 [docs/usage.md](usage.md#设备)）。
 - **转发的端口**：容器回环地址上转发的端口，容器里的任何进程都能连，例如经它使用电脑上带凭据的 API 代理。容器只属于这个服务器用户，和容器里的 root 能在电脑上执行命令是同一个前提。
 - **出口主机**：能拿到在这里运行过会话的 RCB 用户的节点配置和凭据；`rcb-*` 账号的 Claude 凭据保存在用户容器里。两种令牌各自能做什么、怎样撤销，见 [RCB：令牌种类和权限](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#tokens) 和 [RCB：撤销](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#revocation)。
@@ -191,12 +195,3 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **转发同一个端口号，被占用才换**：地址原样有效，不必改写任何东西；只有同一容器里的并行会话撞上时，才改写已知的几处地址。
 - **不做电脑上的常驻进程**：它能省掉的只是 ssh 握手和探测，实测 remote-cc 自己的启动约半秒，其余是 Claude Code 经挂载读文件的时间。
 - **不改写 stdio MCP 服务器的配置**：Claude Code 本来就经 `CLAUDE_CODE_SHELL_PREFIX` 启动它们，在电脑上运行，缺的只是配置里的 `env`，由 shim 补上。
-
-## 记录
-
-带日期的实测、复盘和早期计划，写成后不再修改：
-
-- [2026-11-21 初始设计和实测](records/2026-11-21-初始设计和实测.md)
-- [2026-11-21 与 cc-desk-tunnel 的对比](records/2026-11-21-与-cc-desk-tunnel-的对比.md)
-- [2026-11-24 compose 项目名冲突事故](records/2026-11-24-compose-项目名冲突事故.md)
-- [2026-11-24 服务端和多用户的实测](records/2026-11-24-服务端和多用户的实测.md)

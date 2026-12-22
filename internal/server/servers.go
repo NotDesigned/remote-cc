@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"text/tabwriter"
 
 	"remote-cc/internal/atomicfile"
 	"remote-cc/internal/remote"
+	"remote-cc/internal/table"
 )
 
 // knownServer is a server this machine administers: the Docker host as reached
@@ -119,12 +119,12 @@ func ListKnown() error {
 		fmt.Println("no servers remembered yet; server setup, server init, server update and server migrate add them")
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SERVER\tINSTALL DIR\tSSH OPTIONS")
+	var rows [][]string
 	for _, k := range ks {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", k.Dest, k.InstallDir, dash(strings.Join(k.Args, " ")))
+		rows = append(rows, []string{k.Dest, k.InstallDir, strings.Join(k.Args, " ")})
 	}
-	return tw.Flush()
+	table.Print(os.Stdout, []string{"SERVER", "INSTALL DIR", "SSH OPTIONS"}, rows)
+	return nil
 }
 
 // UpdateAll runs Update on every remembered server, one after another, and

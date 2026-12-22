@@ -8,13 +8,13 @@ import (
 	"io"
 	"os"
 	"strings"
-	"text/tabwriter"
 
 	"golang.org/x/term"
 
 	"remote-cc/internal/rcb"
 	"remote-cc/internal/remote"
 	"remote-cc/internal/scripts"
+	"remote-cc/internal/table"
 )
 
 func (s *session) accountsDir() string { return s.facts["home"] + "/.local/share/rcc/accounts" }
@@ -109,7 +109,7 @@ func Account(cfg Config, action string, args []string) (int, error) {
 	var shim string
 	if p != nil && action != "token" && action != "token-clear" {
 		if s.cfg.RCBLink == nil {
-			return 1, errors.New("--rcb needs this machine linked to remote-claude-browser")
+			return 1, rcb.NotLinked()
 		}
 		if shim, err = s.installShim(); err != nil {
 			return 1, err
@@ -176,8 +176,7 @@ func (s *session) listAccounts(base string) (int, error) {
 	if err != nil {
 		return remote.ExitCode(err)
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ACCOUNT\tLOGGED IN\tMETHOD\tEMAIL\tORG\tPLAN\tSTORED TOKEN")
+	var rows [][]string
 	for _, l := range strings.Split(string(out), "\n") {
 		v, ok := strings.CutPrefix(l, "acct=")
 		if !ok {
@@ -192,14 +191,14 @@ func (s *session) listAccounts(base string) (int, error) {
 			AuthMethod, Email, OrgName, SubscriptionType string
 		}
 		if parts[2] == "rcb" {
-			fmt.Fprintln(tw, strings.Join([]string{parts[0], "(use --rcb)", "-", "-", "-", "-", dash(parts[1])}, "\t"))
+			rows = append(rows, []string{parts[0], "(use --rcb)", "", "", "", "", parts[1]})
 			continue
 		}
 		json.Unmarshal([]byte(parts[2]), &st)
-		fmt.Fprintln(tw, strings.Join([]string{parts[0], yesNo(st.LoggedIn), dash(st.AuthMethod), dash(st.Email),
-			dash(st.OrgName), dash(st.SubscriptionType), dash(parts[1])}, "\t"))
+		in := map[bool]string{true: "yes", false: "no"}[st.LoggedIn]
+		rows = append(rows, []string{parts[0], in, st.AuthMethod, st.Email, st.OrgName, st.SubscriptionType, parts[1]})
 	}
-	tw.Flush()
+	table.Print(os.Stdout, []string{"ACCOUNT", "LOGGED IN", "METHOD", "EMAIL", "ORG", "PLAN", "STORED TOKEN"}, rows)
 	return 0, nil
 }
 
@@ -207,7 +206,7 @@ func readToken() (string, error) {
 	var b []byte
 	var err error
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
-		fmt.Fprint(os.Stderr, "Paste the token from `account setup-token` (input hidden): ")
+		fmt.Fprint(os.Stderr, "paste the token from account setup-token (it is not shown): ")
 		b, err = term.ReadPassword(fd)
 		fmt.Fprintln(os.Stderr)
 	} else {
@@ -218,18 +217,9 @@ func readToken() (string, error) {
 	}
 	t := strings.TrimSpace(string(b))
 	if t == "" || strings.ContainsAny(t, " \t\r\n'\"") {
-		return "", errors.New("that does not look like a token")
+		return "", fmt.Errorf("that does not look like a token; create one with: %s account setup-token", remote.Prog)
 	}
 	return t, nil
-}
-
-func yesNo(b bool) string { return map[bool]string{true: "yes", false: "no"}[b] }
-
-func dash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
 }
 
 // installShim puts this rcc's shim on the server (account commands need it
@@ -247,7 +237,7 @@ func (s *session) installShim() (string, error) {
 // check gets a fresh one.
 func (s *session) checkEmail(base, shim, want string) {
 	unchecked := func(why any) {
-		fmt.Fprintf(os.Stderr, "rcc: could not check which Claude account is logged in (%v); sessions check it when they start.\n", why)
+		fmt.Fprintf(os.Stderr, "rcc: could not check which Claude account is logged in (%v); sessions check it when they start\n", why)
 	}
 	grant, err := rcb.Grant(*s.cfg.RCBLink, s.cfg.RCB.ID)
 	if err != nil {
@@ -266,11 +256,11 @@ func (s *session) checkEmail(base, shim, want string) {
 	case !ok:
 		unchecked("no account status from Claude Code")
 	case email == "":
-		fmt.Fprintln(os.Stderr, "rcc: Claude Code reports no account email; not compared with the profile's.")
+		fmt.Fprintln(os.Stderr, "rcc: Claude Code reports no account email; not compared with the profile's")
 	case !strings.EqualFold(email, want):
-		fmt.Fprintf(os.Stderr, "\nrcc: warning: Claude Code is now logged in as %s, but the profile's browser is signed in as %s.\n     Sessions will refuse to start; log out and log in again with the right account.\n", email, want)
+		fmt.Fprintf(os.Stderr, "\nrcc: warning: Claude Code is now logged in as %s, but the profile's browser is signed in as %s:\n     sessions will refuse to start. Log in again with the right account: %s account login --rcb %s\n", email, want, remote.Prog, s.cfg.RCB.ID)
 	default:
-		fmt.Fprintf(os.Stderr, "rcc: logged in as %s, matching the profile.\n", email)
+		fmt.Fprintf(os.Stderr, "rcc: logged in as %s, matching the profile\n", email)
 	}
 }
 
