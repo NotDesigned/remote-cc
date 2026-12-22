@@ -59,6 +59,15 @@ func fakeServer(t *testing.T, claude string) (cfg Config, home string) {
 // runCaptured is Run with stdin, and what it printed on stdout and stderr.
 func runCaptured(t *testing.T, cfg Config, stdin string) (out, errOut string, code int) {
 	t.Helper()
+	out, errOut, code, err := tryRun(t, cfg, stdin)
+	if err != nil {
+		t.Fatalf("%v\nstdout: %s\nstderr: %s", err, out, errOut)
+	}
+	return out, errOut, code
+}
+
+func tryRun(t *testing.T, cfg Config, stdin string) (out, errOut string, code int, err error) {
+	t.Helper()
 	d := t.TempDir()
 	file := func(name, content string) *os.File {
 		p := filepath.Join(d, name)
@@ -73,17 +82,26 @@ func runCaptured(t *testing.T, cfg Config, stdin string) (out, errOut string, co
 	in0, out0, err0 := os.Stdin, os.Stdout, os.Stderr
 	defer func() { os.Stdin, os.Stdout, os.Stderr = in0, out0, err0 }()
 	os.Stdin, os.Stdout, os.Stderr = file("in", stdin), file("out", ""), file("err", "")
-	code, err := Run(cfg)
+	code, err = Run(cfg)
 	read := func(f *os.File) string {
 		f.Seek(0, io.SeekStart)
 		b, _ := io.ReadAll(f)
 		return string(b)
 	}
-	out, errOut = read(os.Stdout), read(os.Stderr)
-	if err != nil {
-		t.Fatalf("%v\nstdout: %s\nstderr: %s", err, out, errOut)
+	return read(os.Stdout), read(os.Stderr), code, err
+}
+
+// checkClean fails the test unless the session's directory on the server is
+// removed.
+func checkClean(t *testing.T, home string) {
+	t.Helper()
+	var left []string
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if left, _ = filepath.Glob(filepath.Join(home, ".cache/rcc/run/*")); len(left) == 0 {
+			return
+		}
 	}
-	return out, errOut, code
+	t.Errorf("left on the server: %q", left)
 }
 
 // A whole session, all of rcc's own parts real: the scripts, the daemon, the
@@ -102,15 +120,34 @@ exit 3`)
 	if out != want || code != 3 || errOut != "to-stderr\n" {
 		t.Errorf("code %d\nstdout: %s\nwant: %s\nstderr: %s", code, out, want, errOut)
 	}
-	left := func() []string {
-		runs, _ := filepath.Glob(filepath.Join(home, ".cache/rcc/run/*"))
-		return runs
-	}
-	for end := time.Now().Add(5 * time.Second); len(left()) > 0 && time.Now().Before(end); {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if l := left(); len(l) > 0 {
-		t.Errorf("left on the server: %q", l)
+	checkClean(t, home)
+}
+
+// A directory that cannot be mounted ends the session with the reason: the
+// project directory, or one of claude's --add-dir.
+func TestMountFailureEndsSession(t *testing.T) {
+	for _, extra := range []bool{false, true} {
+		cfg, home := fakeServer(t, `echo claude ran`)
+		bad := cfg.Dir
+		if extra {
+			bad = t.TempDir()
+			cfg.ClaudeArgs = []string{"--add-dir", bad}
+		}
+		if real, err := filepath.EvalSymlinks(bad); err == nil {
+			bad = real
+		}
+		bin := filepath.Join(filepath.Dir(home), "bin")
+		os.WriteFile(filepath.Join(bin, "sshfs"), []byte(`#!/bin/sh
+for d; do :; done
+[ "$d" != "`+bad+`" ] || { echo "fuse: device not found" >&2; exit 1; }
+exec cat >/dev/null
+`), 0o755)
+		os.WriteFile(filepath.Join(bin, "mountpoint"), []byte("#!/bin/sh\n[ \"$2\" != \""+bad+"\" ]\n"), 0o755)
+		out, _, code, err := tryRun(t, cfg, "")
+		if err == nil || code != 1 || out != "" || err.Error() != "mounting "+bad+" on the server failed:\nfuse: device not found" {
+			t.Errorf("extra %v: code %d, stdout %q, err %v", extra, code, out, err)
+		}
+		checkClean(t, home)
 	}
 }
 
