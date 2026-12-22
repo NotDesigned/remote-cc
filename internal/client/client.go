@@ -400,12 +400,16 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 		c.Run()
 	}()
 
-	claudeArgs := rw.Args
+	claudeArgs, notes := rw.Args, ""
 	if !s.cfg.NoPrompt {
 		var added bool
 		p := localPromptInfo(ag.Shell())
 		p.Dir, p.ConfigDir, p.ServerHome, p.HomeShadowed = s.remote, s.ccfg, s.facts["home"], homeCfg != ""
-		claudeArgs, added = withSystemPrompt(claudeArgs, systemPrompt(p))
+		prompt := systemPrompt(p)
+		claudeArgs, added = withSystemPrompt(claudeArgs, prompt)
+		if !added {
+			notes = prompt // remote-control starts sessions of its own: they read it as the managed CLAUDE.md
+		}
 		s.conn.Logf("system prompt appended: %v", added)
 	}
 	sandbox := s.facts["uid"] == "0" && !s.cfg.NoIsSandbox
@@ -417,7 +421,7 @@ func (s *session) start(ag *agent.Agent, token string, logger *log.Logger, logFi
 		script := common + scripts.Get("client/dial.sh")
 		var stderr io.Writer = logFile
 		if first {
-			script = common + remote.Vars("LAUNCH_B64", remote.Base64(launch)) + scripts.Client("client/session.sh")
+			script = common + remote.Vars("LAUNCH_B64", remote.Base64(launch), "NOTES_B64", remote.Base64(notes)) + scripts.Client("client/session.sh")
 			stderr = io.MultiWriter(&startErr, logFile)
 		} else {
 			logger.Printf("reconnecting")
