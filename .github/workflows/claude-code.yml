@@ -9,7 +9,7 @@ on:
 permissions:
   actions: write        # start CI on the branch
   contents: write
-  pull-requests: write
+  issues: write
 
 concurrency: claude-code-version
 

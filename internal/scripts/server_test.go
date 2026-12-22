@@ -105,6 +105,7 @@ func newFakeHost(t *testing.T, users ...string) *fakeHost {
 		data: filepath.Join(root, "data"), bin: filepath.Join(root, "bin")}
 	h.write(filepath.Join(h.bin, "docker"), fakeDocker)
 	os.Chmod(filepath.Join(h.bin, "docker"), 0o755)
+	h.tool("systemctl", "echo \"systemctl $*\" >> \"$FAKE/compose.log\"\n")
 	h.write(filepath.Join(h.dir, "multi-user"), "")
 	h.write(filepath.Join(h.dir, ".env"), "RCC_DATA="+h.data+"\nRCC_IMAGE=srv:1\nRCC_GATEWAY=gw\nRCC_NETWORK=net\nCOMPOSE_PROJECT_NAME=net\n")
 	h.write(filepath.Join(h.dir, "compose.yml"), "gw compose\n")

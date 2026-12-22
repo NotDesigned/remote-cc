@@ -251,7 +251,8 @@ func TestPublish(t *testing.T) {
 	// Run again: the same release, not a second one.
 	os.WriteFile(filepath.Join(r.bin, "log-released"), nil, 0o644)
 	os.Remove(filepath.Join(r.bin, "log-gh"))
-	if out, err := r.run(nil, "sh", "scripts/release.sh", "publish", "v1.3.0"); err != nil || strings.Contains(r.log("gh"), "create") || !strings.Contains(r.log("gh"), "upload") {
+	if out, err := r.run(nil, "sh", "scripts/release.sh", "publish", "v1.3.0"); err != nil || strings.Contains(r.log("gh"), "create") || !strings.Contains(r.log("gh"), "upload") ||
+		!strings.Contains(r.log("gh"), "release edit v1.3.0 --draft=false") {
 		t.Errorf("%v %s\n%s", err, out, r.log("gh"))
 	}
 }
@@ -300,9 +301,8 @@ func TestClaudeCodeUpdate(t *testing.T) {
 		r := newRepo(t, testChangelog)
 		r.tool("gh", `printf '%s\n' "$*" >> "${LOG}gh"
 case "$*" in
-  *"--state all"*) echo "$HAVE" ;;
-  *"--state open"*) printf 'claude-code-2.1.356\nclaude-code-2.1.360\n' ;;
-  "pr create"*) exit "${CREATE:-0}" ;;
+  *"--state all"*) printf '%s\n' "$HAVE" "build: Claude Code 2.1.36" ;;
+  *"--state open"*) printf '7 build: Claude Code 2.1.356\n9 build: Claude Code 2.1.360\n' ;;
 esac`)
 		return r
 	}
@@ -331,11 +331,11 @@ esac`)
 		t.Errorf("%d lines removed, want only the old pin:\n%s", n, diff)
 	}
 	gh := r.log("gh")
-	if i, j := strings.Index(gh, "workflow run ci.yml --ref claude-code-2.1.360"), strings.Index(gh, "pr create --base main --head claude-code-2.1.360"); i < 0 || j < i {
+	if i, j := strings.Index(gh, "workflow run ci.yml --ref claude-code-2.1.360"), strings.Index(gh, "issue create --title build: Claude Code 2.1.360 "); i < 0 || j < i || !strings.Contains(gh, "compare/main...claude-code-2.1.360?expand=1") {
 		t.Errorf("gh: %s", gh)
 	}
-	if !strings.Contains(gh, "pr close claude-code-2.1.356") || strings.Contains(gh, "pr close claude-code-2.1.360") {
-		t.Errorf("superseded pull requests: %s", gh)
+	if !strings.Contains(gh, "issue close 7 ") || strings.Contains(gh, "issue close 9 ") {
+		t.Errorf("superseded proposals: %s", gh)
 	}
 
 	// Merged but not released yet: the entry is replaced, not repeated.
@@ -352,12 +352,7 @@ esac`)
 
 	// Closed by somebody: not opened again.
 	r = fresh()
-	if out, err := propose(r, "2.1.360", "HAVE=7"); err != nil || strings.Contains(r.log("gh"), "create") {
-		t.Errorf("%v %s", err, out)
-	}
-	// Not allowed to open pull requests: says so.
-	r = fresh()
-	if out, err := propose(r, "2.1.360", "CREATE=1"); err == nil || !strings.Contains(out, "compare/claude-code-2.1.360") {
+	if out, err := propose(r, "2.1.360", "HAVE=build: Claude Code 2.1.360"); err != nil || strings.Contains(r.log("gh"), "create") {
 		t.Errorf("%v %s", err, out)
 	}
 }

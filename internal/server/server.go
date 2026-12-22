@@ -300,7 +300,7 @@ func Remove(c Config, purge bool) error {
 		fmt.Fprintf(os.Stderr, "rcc: removed %s from ~/.ssh/remote-cc/config and their host keys from your known_hosts\n", strings.Join(gone, ", "))
 	}
 	if err != nil {
-		return fmt.Errorf("server removed, but cleaning up this machine's ssh files failed: %w", err)
+		return fmt.Errorf("server removed, but cleaning up this computer's ssh files failed: %w", err)
 	}
 	// Also a hashed entry ssh-keygen -H made of the gateway's name. Only
 	// for the port the server reported (or none: 22): taking 22 for one

@@ -20,8 +20,8 @@ git ls-files -z --cached --others --exclude-standard |
   xargs -0 shellcheck -s sh
 step actionlint
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-step "go test"
-go test ./...
+step "go test -race"
+go test -race ./...
 # Where a host's sh is bash, it evaluates what dash does not.
 step "go test ./internal/scripts (bash)"
 RCC_TEST_SH=bash go test ./internal/scripts

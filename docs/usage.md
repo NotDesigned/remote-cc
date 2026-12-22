@@ -208,9 +208,9 @@ remote-cc                                          # 之后在这个目录里直
 | `claude was not found on …` | 连到了宿主机而不是你的容器。用 `server setup` 或 `device join` 写好的别名 `<服务器>-cc`。 |
 | `claude is missing inside the remote-cc container` | 容器里的 Claude Code 缺失，请部署者执行 `remote-cc server update`。 |
 | `The server's gateway could not reach your container` | 你的容器停了或不存在，请部署者执行 `remote-cc server update`，它会启动停止的容器。 |
-| `Claude's commands could not run on this machine` | 电脑上的 shell 不能用。Windows 上安装 Git for Windows，或用 `RCC_SHELL` 指定 `bash.exe` 的路径。 |
+| `Claude's commands cannot run on this computer` | 电脑上的 shell 不能用。Windows 上安装 Git for Windows，或用 `RCC_SHELL` 指定 `bash.exe` 的路径。 |
 | `… is now: remote-cc …` | 用了旧的命令名，按提示换成新名字，见 [CHANGELOG.md](../CHANGELOG.md)。 |
-| `this machine is not linked to remote-claude-browser` | 先执行 `remote-cc rcb login`。 |
+| `this computer is not linked to remote-claude-browser` | 先执行 `remote-cc rcb login`。 |
 | `could not check profile …'s exit` 或 `still sees exit …` | 见上文「连接 RCB 后启动时的检查」。 |
 | 刚在电脑上改的文件，Claude 读到的还是旧内容 | 容器里对目录列表有几秒的缓存（见 [docs/architecture.md](architecture.md#文件通道)），稍等再试。 |
 | `no remote-cc HOST is set for this directory …, and there is no other claude on this computer` | `claude install` 装的 `claude` 在没有记住服务器的目录里运行，而电脑上没有原有的 Claude Code。在项目目录执行 `remote-cc host use <服务器>-cc`，或者设置 `RCC_HOST`。 |

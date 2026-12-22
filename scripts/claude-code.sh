@@ -1,7 +1,8 @@
 #!/bin/sh
-# Opens a pull request that raises the Claude Code version pinned in
-# deploy/Dockerfile to Claude Code's stable, so that CI tests it before a
-# release ships it. Only ever up: the pin may be ahead of stable.
+# Proposes to raise the Claude Code version pinned in deploy/Dockerfile to
+# Claude Code's stable: a branch that CI tests, and an issue that links to it (a
+# pull request would need a repository setting that is off). Only ever up: the
+# pin may be ahead of stable.
 # Run daily by .github/workflows/claude-code.yml, on a checkout of main.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,8 +15,9 @@ if [ "$new" = "$old" ] || [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail 
   exit 0
 fi
 branch=claude-code-$new
-if [ -n "$(gh pr list --state all --head "$branch" --json number --jq '.[].number')" ]; then
-  echo "$new already has a pull request"   # maybe closed: then somebody decided against it
+title="build: Claude Code $new"
+if gh issue list --state all --limit 200 --json title --jq '.[].title' | grep -qxF "$title"; then
+  echo "$new is already proposed"   # maybe closed: then somebody decided against it
   exit 0
 fi
 
@@ -44,25 +46,17 @@ changelog 升级步骤 "$upgrade" "$upgrade"
 
 git switch -q -c "$branch"
 git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-  commit -qm "build: Claude Code $new" deploy/Dockerfile CHANGELOG.md
+  commit -qm "$title" deploy/Dockerfile CHANGELOG.md
 git push -q --force origin "$branch"
-# What GITHUB_TOKEN pushes or opens starts no workflow; this does.
+# What GITHUB_TOKEN pushes starts no workflow; this does.
 gh workflow run ci.yml --ref "$branch"
-gh pr create --base main --head "$branch" --title "build: Claude Code $new" --body "## 说明
+gh issue create --title "$title" --body "[合并这个分支](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)（先看它的 CI）。
 
 Claude Code 的 stable 是 $new，镜像里固定的是 $old。改动见 <https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md>。
 
-## 影响的文档
-
-\`CHANGELOG.md\` 的「未发布」已经加上两行，合并前看一下「升级步骤」和其他条目有没有矛盾，需要时写上使用者会注意到的变化。
-
-## 验证
-
-本提交的 CI 用新版本构建镜像，检查登录链接，并用它运行端到端测试。" || {
-  echo "::error::$branch is pushed, but its pull request could not be opened. Settings → Actions → General must allow GitHub Actions to create pull requests; or open it by hand: https://github.com/$GITHUB_REPOSITORY/compare/$branch?expand=1"
-  exit 1
-}
+分支上的 CI 用新版本构建镜像，检查登录链接和会话里的命令，并运行端到端测试。\`CHANGELOG.md\` 的「未发布」已经加上两行，合并前看一下「升级步骤」和其他条目有没有矛盾，需要时写上使用者会注意到的变化。"
 # The newer one replaces those still open.
-gh pr list --state open --json headRefName --jq '.[].headRefName | select(startswith("claude-code-"))' | while IFS= read -r b; do
-  [ "$b" = "$branch" ] || gh pr close "$b" --delete-branch --comment "Claude Code $new 的 PR 代替了它。"
-done
+gh issue list --state open --limit 200 --json number,title --jq '.[] | select(.title | startswith("build: Claude Code ")) | "\(.number) \(.title)"' |
+  while read -r n t; do
+    [ "$t" = "$title" ] || gh issue close "$n" --comment "Claude Code $new 代替了它。"
+  done

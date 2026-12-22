@@ -65,6 +65,22 @@ func TestUpdateDefersBusyUsers(t *testing.T) {
 	}
 }
 
+// The worker of rcc 0.9.2 takes no lock and recreates whatever is marked: it is
+// stopped before the update marks the first user.
+func TestUpdateStopsTheWorkerFirst(t *testing.T) {
+	h := newFakeHost(t, "alice", "bob")
+	h.write(filepath.Join(h.dir, "users/alice/update-pending"), "")
+	newImage(h)
+	if out, err := h.run("server/update.sh", "", withWorker(h, updateParams())...); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	log := h.composeLog()
+	stop, first := strings.Index(log, "systemctl --no-ask-password stop rcc-pending-net"), strings.Index(log, "users/")
+	if stop < 0 || first < stop {
+		t.Errorf("want the worker stopped before a user is recreated: %q", log)
+	}
+}
+
 // A user whose compose file is already the new one (written when it was
 // marked) is still recreated on the next update once idle.
 func TestUpdateAppliesPendingWhenIdle(t *testing.T) {

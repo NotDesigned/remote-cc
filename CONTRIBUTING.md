@@ -39,7 +39,7 @@ RCC=dist/rcc-linux-amd64 IMAGE=rcc-test:ci sh test/integration.sh
 
 推送 `v*` 标签时，`.github/workflows/image.yml` 构建服务端镜像和出口主机镜像。不要在正在提供服务的服务器上构建：构建缓存会临时占用约 2GB。
 
-镜像里的 Claude Code 版本只写在 `deploy/Dockerfile` 的 `CLAUDE_VERSION`。Claude Code 的 stable 比它新时，`.github/workflows/claude-code.yml` 每天自动提一个 PR，CI 用新版本跑端到端测试；合并后随下一次发布到达用户。它只升不降。
+镜像里的 Claude Code 版本只写在 `deploy/Dockerfile` 的 `CLAUDE_VERSION`。Claude Code 的 stable 比它新时，`.github/workflows/claude-code.yml` 每天自动推一个升级分支，让 CI 用新版本跑端到端测试，并开一个 issue 链接到它；合并后随下一次发布到达用户。它只升不降。
 
 要试用别的版本，在 Actions 页面手动运行 `image.yml` 并填写 `claude_version`：CI 没有测过它，所以只发布成 `claude-<版本>`，部署者用 `server update --image` 选用。
 

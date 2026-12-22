@@ -73,7 +73,9 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 1. 把命令串、cwd 和 Claude 为命令设置的变量（`CLAUDE*`、`TERM` 等）发给电脑，还有 shim 的环境比它的父进程启动时多出或改动的变量：Claude Code 经前缀直接启动 stdio MCP 服务器时，父进程就是 Claude Code，这就是服务器配置里的 `env`；在 shell 下（Bash、hooks）几乎没有。容器的 PATH、HOME 不带过去；登录凭据（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY` 等，`internal/shim/shim.go` 的 `secretEnv`）任何会话都不带过去。
 2. 改写命令：去掉加载容器 shell 快照的那一句（电脑上用自己的环境）；Claude 用来追踪 cwd 的 `pwd -P >| <文件>` 改为在电脑上记录，执行完由 shim 写回容器里的原路径。因为是同路径挂载，电脑上的 cwd 在容器里同样有效。
-3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），shim 断开时电脑上结束整个进程组。
+3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），命令还在运行时 shim 断开，电脑上就结束整个进程组；命令正常结束后，它留在后台的进程（`&`）保留到会话结束（Windows 除外）。命令失败、又写了只在容器里才有的配置目录路径时，shim 在 stderr 末尾加一行，说明这个文件在服务器上、要用 Read 打开。
+
+4. 让 Claude Code 自带的 rm 检查（拒绝删除主目录、系统目录等）在电脑上起作用：它是容器里的一个脚本，随会话的第一条命令发到电脑，存在这个会话的临时目录里，保护的主目录换成电脑上的。Windows 上没有这一项。
 
 电脑上用 `bash -c` 执行（不加 `-l`），直接继承启动 remote-cc 时的环境。Windows 上用 Git for Windows 的 bash，避开 `System32\bash.exe`（那是 WSL 的启动器）；命令有自己的隐藏控制台，并先切换到 UTF-8 代码页。
 
@@ -93,7 +95,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 ## 文件通道
 
 - sshfs 跑在 `unshare -m` 创建的私有挂载命名空间里，claude 经 `nsenter` 进入同一个命名空间。容器的全局文件系统视图不受影响，同一路径即使已经存在也不会被覆盖。这要求容器里是 root，并有 `unshare`、`nsenter`。
-- 挂载参数见 `internal/session/daemon_linux.go`：用 `uid`、`gid` 把文件显示为容器当前用户所有；属性缓存 1 秒，「不存在」不缓存（Claude 经 git 在电脑上建好的目录要马上可见），目录缓存 5 秒（一次 READDIR 带回所有条目的属性，关掉会让大目录慢很多）。
+- 挂载参数见 `internal/session/mount_linux.go`：用 `uid`、`gid` 把文件显示为容器当前用户所有；属性缓存 1 秒，「不存在」不缓存（Claude 经 git 在电脑上建好的目录要马上可见），目录缓存 5 秒（一次 READDIR 带回所有条目的属性，关掉会让大目录慢很多）。
 - SFTP 服务支持 posix-rename、statvfs（Linux、macOS）、hardlink，相对链接的目标原样保存，忽略 chown。
 
 ## Claude 账号和历史档案

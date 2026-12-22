@@ -82,6 +82,9 @@ if [ "$gw_changed" = 1 ]; then
   rm -f update-pending
   echo "gateway=updated"
 fi
+# The background worker of rcc 0.9.2 and older does not take the server's lock: it
+# would recreate the marked containers a second time. start_worker starts ours.
+systemctl --no-ask-password stop "rcc-pending-$NET" >/dev/null 2>&1 || true
 for n in $changed; do renew_user "$n" "$user_new"; done
 [ -z "$updated" ] || echo "updated=${updated# }"
 [ -z "$pending" ] || echo "pending=${pending# }"

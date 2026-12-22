@@ -40,7 +40,7 @@ publish() {
   set -- dist/rcc-* dist/SHA256SUMS dist/THIRD_PARTY_LICENSES.txt dist/LICENSE.txt
   if gh release view "$tag" >/dev/null 2>&1; then   # this workflow, run again
     gh release upload "$tag" --clobber "$@"
-    gh release edit "$tag" --notes-file dist/notes.md
+    gh release edit "$tag" --draft=false --notes-file dist/notes.md   # a draft if it was cut short
   else
     # gh keeps it a draft until every file is up: "latest" never lacks one.
     gh release create "$tag" "$@" --title "$tag" --notes-file dist/notes.md --verify-tag

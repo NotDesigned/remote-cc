@@ -72,6 +72,15 @@ jobs:
           docker run --rm --entrypoint sh -e CLAUDE_CODE_FULL_SIGN_IN_LINK=1 rcc-test:ci \
             -c 'timeout 20 script -qfc "claude auth login" /dev/null </dev/null || true' > "$RUNNER_TEMP/sign-in"
           RCC_TEST_SIGN_IN_OUTPUT="$RUNNER_TEMP/sign-in" go test -count=1 -v -run TestRealSignInLink ./internal/client
+      # The commands Claude Code really makes, its rm check and its searches, with a mock API.
+      - name: sessions with the image's Claude Code
+        run: |
+          command -v rg || sudo apt-get install -y -qq ripgrep
+          id=$(docker create rcc-test:ci)
+          docker cp "$id:/usr/local/bin/claude" "$RUNNER_TEMP/claude"
+          docker rm "$id"
+          mkdir -p ~/t
+          TMPDIR=~/t RCC_TEST_CLAUDE="$RUNNER_TEMP/claude" go test -count=1 -v -run WithClaude ./internal/client ./internal/shim
       - name: binaries
         run: TARGETS=linux/amd64 ./scripts/build.sh
       - name: end-to-end
