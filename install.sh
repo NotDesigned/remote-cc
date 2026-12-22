@@ -10,6 +10,8 @@
 #   RCC_REPO          GitHub owner/repo (default: NotDesigned/remote-cc)
 set -eu
 
+# All of it in one block: sh runs nothing of a download that was cut short.
+{
 repo=${RCC_REPO:-NotDesigned/remote-cc}
 dir=${RCC_INSTALL_DIR:-$HOME/.local/bin}
 name=${RCC_NAME:-remote-cc}
@@ -86,3 +88,4 @@ esac
 command -v ssh >/dev/null 2>&1 || say "warning: no ssh client found; remote-cc needs one"
 command -v bash >/dev/null 2>&1 || say "warning: no bash found; commands from Claude run in bash on this machine"
 say "next: $name server setup user@your-server   (see https://github.com/$repo#readme)"
+}

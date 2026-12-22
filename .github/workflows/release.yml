@@ -1,5 +1,5 @@
-# Builds rcc for all platforms (with embedded rcc-shim) and attaches the
-# binaries to the GitHub release of the pushed v* tag.
+# Builds rcc for all platforms (with embedded rcc-shim) and publishes the
+# binaries as the GitHub release of the pushed v* tag, once CI has passed.
 name: release binaries
 
 on:
@@ -7,10 +7,15 @@ on:
     tags: ["v*"]
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
+  gate:
+    uses: ./.github/workflows/gate.yml
+
   binaries:
+    needs: gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,14 +24,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go test ./...
       - run: ./scripts/build.sh
         env:
           VERSION: ${{ github.ref_name }}
-      - name: publish
+      - run: ./scripts/release.sh publish "$GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" --generate-notes --verify-tag
-          gh release upload "$tag" --clobber dist/rcc-* dist/SHA256SUMS dist/THIRD_PARTY_LICENSES.txt dist/LICENSE.txt
