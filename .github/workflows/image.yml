@@ -17,26 +17,8 @@ permissions:
   packages: write
 
 jobs:
-  # The tag is usually pushed right after main, while CI still runs there: wait for it.
   gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Wait for a passing CI run on this commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100"
-          for try in $(seq 80); do
-            states=$(gh api "$runs" --jq '.workflow_runs[] | .conclusion // "running"') || states=running
-            if grep -qx success <<<"$states"; then exit 0; fi
-            # No run at all may only mean that it has not been created yet.
-            if [ -n "$states" ] && ! grep -qx running <<<"$states"; then break; fi
-            if [ -z "$states" ] && [ "$try" -ge 10 ]; then break; fi
-            sleep 30
-          done
-          echo "::error::CI has not passed on $GITHUB_SHA; nothing was published. Fix it, or rerun CI and then this workflow."
-          exit 1
+    uses: ./.github/workflows/gate.yml
 
   image:
     needs: gate

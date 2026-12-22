@@ -5,6 +5,7 @@ package egress
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,9 +15,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"remote-cc/deploy"
 )
 
 // fakeHost records the system commands and runs a stand-in for Mihomo, so
@@ -380,5 +384,119 @@ func TestScanUsersKeepsSockets(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Join(users, privateSockDir)); len(entries) != 0 {
 		t.Errorf("temporary sockets left behind: %v", entries)
+	}
+}
+
+// A node that failed to come up once must not stay down for good while its
+// Mihomo runs on: it is started again.
+func TestFailedStartIsRetried(t *testing.T) {
+	d, h := testDaemon(t, Options{})
+	fails := 1
+	d.o.Run = func(name string, args ...string) error {
+		h.run(name, args...)
+		if strings.Contains(strings.Join(args, " "), "route replace default") {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if fails--; fails >= 0 {
+				return errors.New("netlink hiccup")
+			}
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	n := node("proxy-a", "a.example")
+	if _, err := d.ensure(ctx, runtimeKey{"alice", "u1", n.ID}, n); err != nil {
+		t.Error(err)
+	}
+}
+
+// A node whose configuration cannot be used leaves nothing behind.
+func TestBadNodeLeavesNothing(t *testing.T) {
+	d, _ := testDaemon(t, Options{})
+	if _, err := d.ensure(context.Background(), runtimeKey{"alice", "u1", "x"}, Node{ID: "x", Proxy: json.RawMessage(`{"type":"direct"}`)}); err == nil {
+		t.Fatal("started")
+	}
+	if left, _ := os.ReadDir(filepath.Join(d.o.StateDir, "nodes")); len(left) != 0 || len(d.subnets) != 0 {
+		t.Errorf("left %v, %d reservations", left, len(d.subnets))
+	}
+}
+
+// One user's flood of requests is a few at a time for everybody else (and
+// for remote-claude-browser).
+func TestRequestsPerUser(t *testing.T) {
+	var now, most atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n := now.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+		time.Sleep(20 * time.Millisecond)
+		now.Add(-1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	users := t.TempDir()
+	os.Mkdir(filepath.Join(users, "alice"), 0o755)
+	d, _ := testDaemon(t, Options{UsersDir: users, RCBURL: srv.URL, Token: "rcch_test"})
+	d.ScanUsers()
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, err := Dial(filepath.Join(users, "alice", socketName), "proxy-a", "g", 10*time.Second); err == nil || !strings.Contains(err.Error(), "403") {
+				t.Errorf("unanswered: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := most.Load(); n > maxRequests {
+		t.Errorf("%d requests at once, want at most %d", n, maxRequests)
+	}
+}
+
+// While remote-claude-browser does not answer a re-check, new users still get
+// their socket.
+func TestScanDuringRefresh(t *testing.T) {
+	asked := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	users := t.TempDir()
+	d, _ := testDaemon(t, Options{UsersDir: users, RCBURL: srv.URL, Token: "rcch_test", RefreshEvery: 20 * time.Millisecond, scanEvery: 20 * time.Millisecond})
+	n := node("proxy-a", "a.example")
+	mustEnsure(t, d, runtimeKey{"alice", "u1", n.ID}, n)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- d.Run(ctx) }()
+	<-asked
+	os.Mkdir(filepath.Join(users, "bob"), 0o755)
+	deadline := time.Now().Add(3 * time.Second)
+	for !dials(filepath.Join(users, "bob", socketName)) {
+		if time.Now().After(deadline) {
+			t.Error("bob got no socket")
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("did not stop")
+	}
+}
+
+// The limits of deploy/compose.egress.yml are the daemon's.
+func TestComposeLimits(t *testing.T) {
+	for k, v := range map[string]int{"RCC_EGRESS_MAX_NODES": DefaultMaxRuntimes, "RCC_EGRESS_MAX_NODES_PER_USER": DefaultMaxPerUser} {
+		if want := fmt.Sprintf("%s: ${%s:-%d}\n", k, k, v); !strings.Contains(deploy.ComposeEgress, want) {
+			t.Errorf("compose.egress.yml does not say %s", want)
+		}
 	}
 }

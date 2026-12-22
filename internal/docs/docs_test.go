@@ -95,7 +95,11 @@ func load(t *testing.T, rel string) *doc {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &doc{path: rel, lines: strings.Split(strings.TrimRight(string(b), "\n"), "\n")}
+	return parse(rel, string(b))
+}
+
+func parse(rel, text string) *doc {
+	d := &doc{path: rel, lines: strings.Split(strings.TrimRight(text, "\n"), "\n")}
 	in := false
 	for _, l := range d.lines {
 		f := fenceRe.MatchString(l)
@@ -215,8 +219,12 @@ func TestReaderLine(t *testing.T) {
 	}
 }
 
+// TestLength: one topic, one reader. The changelog is a log: it grows.
 func TestLength(t *testing.T) {
 	for _, d := range docs(t) {
+		if d.path == changelog {
+			continue
+		}
 		max := 400
 		if d.path == "README.md" {
 			max = 150

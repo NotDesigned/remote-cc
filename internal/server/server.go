@@ -6,6 +6,7 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"net"
@@ -21,20 +22,22 @@ import (
 	"remote-cc/internal/sshconf"
 )
 
-// Config selects a server. Zero values mean the defaults below.
+// Config selects a server. DataDir, Port, Bind and Name are settings of
+// setup and init: left out, an installed server keeps its own and a new one
+// takes the default (server/init.sh).
 type Config struct {
 	remote.Target        // the Docker host: root or an account with sudo
-	InstallDir    string // /opt/remote-cc
-	DataDir       string // /var/lib/remote-cc (init only; later read from .env)
-	Port          int    // 2222
-	Bind          string // "" = all interfaces, IPv4 and IPv6
+	InstallDir    string // default /opt/remote-cc
+	DataDir       string // default /var/lib/remote-cc
+	Port          int    // default 2222
+	Bind          string // default: all interfaces, IPv4 and IPv6
 	// Image is --image. "" is not filled in by defaults, because it means
 	// something else per command: setup, init and migrate install
 	// defaultImage (see image); update keeps the server's configured
 	// image; egress uses the published egress image.
 	Image         string
 	PublicHost    string // address users connect to; default: what ssh resolves Dest to
-	Name          string // instance: gateway "<name>-gateway", network "<name>"; default remote-cc
+	Name          string // instance: gateway "<name>-gateway", network "<name>"; default defaultName
 	InstallDocker bool
 }
 
@@ -48,20 +51,14 @@ func (c *Config) image() string {
 	return c.Image
 }
 
-const defaultInstallDir = "/opt/remote-cc"
+const (
+	defaultInstallDir = "/opt/remote-cc"
+	defaultName       = "remote-cc"
+)
 
 func (c *Config) defaults() {
 	if c.InstallDir == "" {
 		c.InstallDir = defaultInstallDir
-	}
-	if c.DataDir == "" {
-		c.DataDir = "/var/lib/remote-cc"
-	}
-	if c.Port == 0 {
-		c.Port = 2222
-	}
-	if c.Name == "" {
-		c.Name = "remote-cc"
 	}
 }
 
@@ -88,20 +85,27 @@ func (c *Config) openUser(name string) (*remote.Conn, error) {
 }
 
 // workerParam is WORKER_B64: the pending-update worker (server/pending.sh)
-// for this server, which update.sh and others start in the background.
+// for this server, for start_worker (lib/docker.sh).
 func (c *Config) workerParam() string {
 	return remote.Vars("WORKER_B64", remote.Base64(remote.Vars("DIR", c.InstallDir)+scripts.Join("lib/docker.sh", "server/pending.sh")))
 }
 
 func (c *Config) initParams() string {
-	return remote.Vars("DIR", c.InstallDir, "DATA", c.DataDir, "PORT", strconv.Itoa(c.Port), "BIND", c.Bind,
-		"IMAGE", c.image(), "GW", c.Name+"-gateway", "NET", c.Name, "INSTALL_DOCKER", remote.Bool(c.InstallDocker),
+	port, gateway := "", ""
+	if c.Port != 0 {
+		port = strconv.Itoa(c.Port)
+	}
+	if c.Name != "" {
+		gateway = c.Name + "-gateway"
+	}
+	return remote.Vars("DIR", c.InstallDir, "DATA", c.DataDir, "PORT", port, "BIND", c.Bind,
+		"IMAGE", c.image(), "GW", gateway, "NET", c.Name, "INSTALL_DOCKER", remote.Bool(c.InstallDocker),
 		"COMPOSE_B64", remote.Base64(deploy.ComposeGateway))
 }
 
 func (c *Config) addParams(user string, keys []string) string {
 	return remote.Vars("DIR", c.InstallDir, "NAME", user, "KEYS_B64", remote.Base64(strings.Join(keys, "\n")),
-		"COMPOSE_B64", remote.Base64(deploy.ComposeUser))
+		"COMPOSE_B64", remote.Base64(deploy.ComposeUser)) + c.workerParam()
 }
 
 // Setup installs (or refreshes) a server with the caller as its first user:
@@ -135,7 +139,7 @@ func Setup(c Config, user, alias string, keyFiles []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "rcc: setting up remote-cc on %s (port %d, user %s) …\n", c.Dest, c.Port, user)
+	fmt.Fprintf(os.Stderr, "rcc: setting up remote-cc on %s (user %s) …\n", c.Dest, user)
 	f, err := conn.Elevated(c.initParams(), scripts.Host("server/init.sh"))
 	if err != nil {
 		return fmt.Errorf("setup failed: %w", err)
@@ -147,9 +151,9 @@ func Setup(c Config, user, alias string, keyFiles []string) error {
 	}
 	port, _ := strconv.Atoi(f["port"])
 	s := sshconf.Server{Alias: alias, Host: host, Port: port, User: user}
-	if loopback(c.Bind) || !reachable(host, port) {
+	if loopback(f["bind"]) || !reachable(host, port) {
 		s.Jump = c.Dest
-		if !loopback(c.Bind) {
+		if !loopback(f["bind"]) {
 			fmt.Fprintf(os.Stderr, "rcc: port %d on %s is not reachable from here (cloud firewall?); going through %s.\n"+
 				"     Open TCP %d to connect directly, then run server setup again.\n", port, host, c.Dest, port)
 		}
@@ -197,9 +201,10 @@ func Migrate(c Config, name, alias string, force bool) error {
 		return err
 	}
 	defer conn.Close()
+	instance := cmp.Or(c.Name, defaultName)
 	fmt.Fprintf(os.Stderr, "rcc: converting %s (first user: %s) …\n", c.Dest, name)
 	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "IMAGE", c.image(), "FORCE", remote.Bool(force),
-		"GW", c.Name+"-gateway", "NET", c.Name,
+		"GW", instance+"-gateway", "NET", instance,
 		"COMPOSE_GW_B64", remote.Base64(deploy.ComposeGateway), "COMPOSE_USER_B64", remote.Base64(deploy.ComposeUser)),
 		scripts.Host("server/migrate.sh"))
 	if f["backup"] != "" {

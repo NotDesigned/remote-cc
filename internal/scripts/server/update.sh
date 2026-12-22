@@ -3,24 +3,28 @@
 # and egress containers only when the image or compose files changed (or a
 # user's egress mount is missing or wrong). Never cuts a session off (unless
 # FORCE): the gateway is recreated anyway (sessions reconnect), busy users
-# and a busy egress host are marked pending and recreated by the worker
+# and a busy egress host stay pending and are recreated by the worker
 # (WORKER_B64, server/pending.sh) once their sessions end.
 : "${DIR:?}" "${IMAGE?}" "${FORCE:?}" "${COMPOSE_GW_B64:?}" "${COMPOSE_USER_B64:?}" "${COMPOSE_EGRESS_B64:?}"
 want=$IMAGE   # load_server sets IMAGE to the configured one
+lock_server
 load_server
 cd "$DIR" || exit 3
-if [ -n "$want" ]; then sed -i '/^RCC_IMAGE=/d' .env; echo "RCC_IMAGE=$want" >> .env; fi
-image=$(sed -n 's/^RCC_IMAGE=//p' .env)
-grep -q '^COMPOSE_PROJECT_NAME=' .env || echo "COMPOSE_PROJECT_NAME=$NET" >> .env
-users=$(user_names)
+image=${want:-$IMAGE}
+latest=$(pull_image "$image")
+[ -n "$latest" ] || { echo "rcc: cannot get image $image; nothing was changed" >&2; exit 4; }
+env_set .env RCC_IMAGE "$image"
+grep -q '^COMPOSE_PROJECT_NAME=' .env || env_set .env COMPOSE_PROJECT_NAME "$NET"
+# A user without a dir here has no container: their data was restored, but
+# server user add has not run for them yet.
+users=$(for n in $(user_names); do if [ -d "users/$n" ]; then echo "$n"; fi; done)
 first=$(printf '%s\n' "$users" | head -1)
 # Fix every user's .env before deciding anything: older versions and
 # migrations left out lines, and an up-to-date server must not skip this.
 # Only the files change; running containers are left alone.
 for n in $users; do
-  [ -d "users/$n" ] || continue
-  grep -q '^COMPOSE_PROJECT_NAME=' "users/$n/.env" || echo "COMPOSE_PROJECT_NAME=rcc-$n" >> "users/$n/.env"
-  grep -q '^RCC_NETWORK=' "users/$n/.env" || echo "RCC_NETWORK=$NET" >> "users/$n/.env"
+  env_set "users/$n/.env" COMPOSE_PROJECT_NAME "rcc-$n"
+  env_set "users/$n/.env" RCC_NETWORK "$NET"
   # The egress host serves each user only in their own dir: anything else
   # would be shared or dead.
   env_set "users/$n/.env" RCC_EGRESS_DIR "$DATA/egress/users/$n"
@@ -34,10 +38,11 @@ if [ -f egress/.env ]; then
   ename=$(sed -n 's/^RCC_EGRESS_NAME=//p' egress/.env); ename=${ename:-$NET-egress}
   eimage=$(sed -n 's/^RCC_EGRESS_IMAGE=//p' egress/.env); eimage=${eimage:-ghcr.io/notdesigned/remote-cc-egress:latest}
 fi
+containers="$GW $(for n in $users; do echo "rcc-$n"; done) $ename"
 # Containers that exist but were stopped (docker stop, or they crashed past
 # their restart policy) are started first: that needs no recreate.
 started=""; up=""
-for c in "$GW" $(for n in $users; do echo "rcc-$n"; done) $ename; do
+for c in $containers; do
   [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = false ] || continue
   if docker start "$c" >/dev/null; then
     started="$started $c"
@@ -49,67 +54,60 @@ if [ -n "$started" ]; then
   wait_up $up || exit 4
   echo "started=${started# }"
 fi
-echo "before=$(docker exec "rcc-$first" claude --version 2>/dev/null | head -1)"
-docker pull -q "$image" >/dev/null 2>&1 || echo "rcc: warning: could not pull $image; comparing with the local image" >&2
-latest=$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
+echo "before=$(claude_version "rcc-$first")"
 gw_new=$(printf '%s' "$COMPOSE_GW_B64" | base64 -d); user_new=$(printf '%s' "$COMPOSE_USER_B64" | base64 -d)
 gw_changed=0
-{ [ "$(docker inspect -f '{{.Image}}' "$GW" 2>/dev/null)" = "$latest" ] && [ "$gw_new" = "$(cat compose.yml)" ]; } || gw_changed=1
-# A user marked pending by an earlier update still needs it, even when its
-# compose file is already the new one.
+{ [ ! -f update-pending ] && [ "$(docker inspect -f '{{.Image}}' "$GW" 2>/dev/null)" = "$latest" ] && [ "$gw_new" = "$(cat compose.yml)" ]; } || gw_changed=1
 changed=""
 for n in $users; do
-  { [ ! -f "users/$n/update-pending" ] && [ "$(docker inspect -f '{{.Image}}' "rcc-$n" 2>/dev/null)" = "$latest" ] &&
-    [ "$user_new" = "$(cat "users/$n/compose.yml" 2>/dev/null)" ] && [ "$(compose_project "rcc-$n")" = "rcc-$n" ] &&
-    [ "$(egress_src "rcc-$n")" = "$DATA/egress/users/$n" ]; } || changed="$changed $n"
+  user_current "$n" "$user_new" "$latest" || changed="$changed $n"
 done
 egress_changed=0
 if [ -n "$ename" ]; then
-  docker pull -q "$eimage" >/dev/null 2>&1 || echo "rcc: warning: could not pull $eimage; comparing with the local image" >&2
-  elatest=$(docker image inspect -f '{{.Id}}' "$eimage" 2>/dev/null || true)
+  elatest=$(pull_image "$eimage")
   egress_new=$(printf '%s' "$COMPOSE_EGRESS_B64" | base64 -d)
   { [ ! -f egress/update-pending ] && [ "$(docker inspect -f '{{.Image}}' "$ename" 2>/dev/null)" = "$elatest" ] &&
     [ "$egress_new" = "$(cat egress/compose.yml 2>/dev/null)" ]; } || egress_changed=1
 fi
 if [ "$gw_changed" = 0 ] && [ -z "$changed" ] && [ "$egress_changed" = 0 ]; then echo "uptodate=1"; exit 0; fi
-ids() { for c in "$GW" $(for n in $users; do echo "rcc-$n"; done) $ename; do docker inspect -f '{{.Id}}' "$c" 2>/dev/null; done; }
+ids() { for c in $containers; do docker inspect -f '{{.Id}}' "$c" 2>/dev/null; done; }
 ids0=$(ids)
 # The gateway is recreated even while sessions run: it keeps no session
 # state and its host keys live in <data>/gateway/ssh, so sessions passing
 # through it reconnect to the new one by themselves.
 if [ "$gw_changed" = 1 ]; then
-  printf '%s\n' "$gw_new" > compose.yml && docker compose up -d >&2
+  mark_pending .
+  printf '%s\n' "$gw_new" | replace_file "$DIR/compose.yml"
+  docker compose up -d >&2
+  rm -f update-pending
   echo "gateway=updated"
 fi
-# Users: recreated now when no session runs in them (claim_user turns new
-# sessions away meanwhile), else marked pending; --force recreates them all.
-updated=""; pending=""; failed=""
-for n in $changed; do
-  printf '%s\n' "$user_new" > "users/$n/compose.yml"
-  if [ "$FORCE" = 1 ] || a=$(claim_user "$n"); then
-    if recreate_user "$n"; then updated="$updated $n"; else failed="$failed rcc-$n"; fi
-  else
-    mark_pending "$n"; pending="$pending $n(${a:-?})"
-  fi
-done
+for n in $changed; do renew_user "$n" "$user_new"; done
 [ -z "$updated" ] || echo "updated=${updated# }"
 [ -z "$pending" ] || echo "pending=${pending# }"
 # The egress host: recreating it cuts --rcb sessions off their node.
+egress_status=0
 if [ "$egress_changed" = 1 ]; then
-  printf '%s\n' "$egress_new" > egress/compose.yml
+  mark_pending egress
+  printf '%s\n' "$egress_new" | replace_file "$DIR/egress/compose.yml"
   busy=0
   [ "$FORCE" = 1 ] || busy=$(egress_busy)
-  if [ "$busy" = 0 ]; then
-    recreate_egress
+  if [ "$busy" != 0 ]; then
+    echo "egress=pending($busy)"
+  elif recreate_egress; then
     echo "egress=updated"
   else
-    date +%s > egress/update-pending
-    echo "egress=pending($busy)"
+    egress_status=$?
   fi
 fi
 start_worker
 # Images still used by a pending container are kept.
 docker image prune -f --filter "label=org.opencontainers.image.source=https://github.com/NotDesigned/remote-cc" >/dev/null 2>&1 || true
-echo "after=$(docker exec "$GW" claude --version 2>/dev/null | head -1)"
+echo "after=$(claude_version "$GW")"
 if [ "$ids0" != "$(ids)" ]; then echo "recreated=1"; fi
-if [ -n "$failed" ]; then echo "rcc: recreating failed:$failed (see the docker output above)" >&2; exit 4; fi
+[ "$egress_status" = 0 ] || failed="$failed the egress host"
+if [ -n "$failed" ]; then
+  echo "rcc: recreating failed:$failed (see the docker output above); it is retried in the background and by the next server update" >&2
+  [ "$egress_status" = 0 ] || exit "$egress_status"
+  exit 4
+fi

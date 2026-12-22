@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"cmp"
 	"encoding/base64"
 	"os"
 	"os/exec"
@@ -13,14 +14,16 @@ import (
 // fakeDocker answers the docker calls of the server scripts from files in
 // $FAKE/c/<container>/<field> and $FAKE/img/<image>, and logs every
 // "compose up" with its directory to $FAKE/compose.log. While
-// $FAKE/compose-fails exists, compose up fails with status 7.
+// $FAKE/compose-fails exists, compose fails with status 7 in every directory
+// whose path contains that file's text. $FAKE/c/<container>/evil is run
+// instead of any sh the scripts start in that container: its user is root there.
 const fakeDocker = `#!/bin/sh
 st="$FAKE/c"
 case "$1" in
 compose)
   [ "$2" = version ] && exit 0
   echo "$(pwd) $*" >> "$FAKE/compose.log"
-  [ ! -f "$FAKE/compose-fails" ] || exit 7
+  if [ -f "$FAKE/compose-fails" ] && pwd | grep -qF -- "$(cat "$FAKE/compose-fails")"; then exit 7; fi
   exit 0 ;;
 inspect)
   if [ "$2" = -f ]; then f=$3; c=$4; else f=""; c=$2; fi
@@ -54,6 +57,7 @@ exec)
   ssh-keyscan) echo "127.0.0.1 ssh-ed25519 AAAA" ;;
   date) shift; date "$@" ;;
   sh)
+    if [ -f "$st/$c/evil" ]; then exec sh "$st/$c/evil"; fi
     # sh -c SCRIPT [ARG0 ARGS…]: active_sessions answers from a file; other
     # scripts run here, with the container's paths moved into $st/<c>/fs
     # (never into the host dirs the tests attack).
@@ -72,7 +76,7 @@ exec)
     mkdir -p "$fs/userkeys" "$fs/sshkeys" "$fs/invites"
     [ -f "$fs/sshkeys/ssh_host_ed25519_key.pub" ] ||
       echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE root@$c" > "$fs/sshkeys/ssh_host_ed25519_key.pub"
-    script=$(printf '%s' "$script" | sed -e "s#/etc/remote-cc/userkeys#$fs/userkeys#g" -e "s#/etc/ssh/keys#$fs/sshkeys#g" -e "s#/etc/remote-cc/invites#$fs/invites#g")
+    script=$(printf '%s' "$script" | sed -e "s#/etc/remote-cc/userkeys#$fs/userkeys#g" -e "s#/etc/ssh/keys#$fs/sshkeys#g" -e "s#/etc/remote-cc/invites#$fs/invites#g" -e "s#/run/rcc-#$fs/rcc-#g")
     for a in "$@"; do
       set -- "$@" "$(printf '%s' "$a" | sed -e "s#/etc/remote-cc/userkeys#$fs/userkeys#g" -e "s#/etc/remote-cc/invites#$fs/invites#g")"
       shift
@@ -87,6 +91,8 @@ exit 0
 type fakeHost struct {
 	t                    *testing.T
 	fake, dir, data, bin string
+	sh                   string // the shell the scripts run in; $RCC_TEST_SH tries another one than this machine's sh
+	stderr               string // of the last run
 }
 
 func newFakeHost(t *testing.T, users ...string) *fakeHost {
@@ -95,7 +101,7 @@ func newFakeHost(t *testing.T, users ...string) *fakeHost {
 		t.Skip("needs sh")
 	}
 	root := t.TempDir()
-	h := &fakeHost{t: t, fake: filepath.Join(root, "fake"), dir: filepath.Join(root, "opt"),
+	h := &fakeHost{t: t, sh: cmp.Or(os.Getenv("RCC_TEST_SH"), "sh"), fake: filepath.Join(root, "fake"), dir: filepath.Join(root, "opt"),
 		data: filepath.Join(root, "data"), bin: filepath.Join(root, "bin")}
 	h.write(filepath.Join(h.bin, "docker"), fakeDocker)
 	os.Chmod(filepath.Join(h.bin, "docker"), 0o755)
@@ -137,21 +143,38 @@ func (h *fakeHost) container(name string, fields map[string]string) {
 	}
 }
 
-// run runs a server script (as root.sh would: set -e) with params as env.
+// run runs a server script with params as env.
 func (h *fakeHost) run(name, stdin string, params ...string) (string, error) {
 	h.t.Helper()
 	os.Remove(filepath.Join(h.fake, "compose.log"))
-	cmd := exec.Command("sh", "-c", "set -e\n"+Join("lib/docker.sh", name))
-	cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "FAKE="+h.fake, "DIR="+h.dir)
-	cmd.Env = append(cmd.Env, params...)
+	cmd := h.command(name, params...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var errb strings.Builder
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
+	h.stderr = errb.String()
 	if err != nil {
-		h.t.Logf("stderr: %s", errb.String())
+		h.t.Logf("stderr: %s", h.stderr)
 	}
 	return string(out), err
+}
+
+// command is a server script (as root.sh would run it: set -e) with params as env.
+func (h *fakeHost) command(name string, params ...string) *exec.Cmd {
+	cmd := exec.Command(h.sh, "-c", "set -e\n"+Join("lib/docker.sh", name))
+	cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "FAKE="+h.fake, "DIR="+h.dir)
+	cmd.Env = append(cmd.Env, params...)
+	return cmd
+}
+
+// tool puts a stand-in for the program name first in the scripts' PATH.
+func (h *fakeHost) tool(name, script string) {
+	h.t.Helper()
+	p := filepath.Join(h.bin, name)
+	h.write(p, "#!/bin/sh\n"+script)
+	if err := os.Chmod(p, 0o755); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func (h *fakeHost) composeLog() string { return h.read(filepath.Join(h.fake, "compose.log")) }

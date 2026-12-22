@@ -12,7 +12,7 @@ import (
 // password three times, and with -S reads each try from stdin.
 const fakeSudo = `#!/bin/sh
 echo "sudo $*" >> "$FAKE/sudo.log"
-[ "$1" = -n ] && exit 1
+if [ "$1" = -n ]; then [ -f "$FAKE/cached" ] || exit 1; shift; exec "$@"; fi
 mode=$1; shift; [ "$1" = -p ] && shift 2
 for i in 1 2 3; do
   case "$mode" in
@@ -24,7 +24,7 @@ done
 exit 1
 `
 
-func runRoot(t *testing.T, stdin string) (string, string) {
+func runRoot(t *testing.T, stdin string, cached bool) (string, string) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("needs sh")
 	}
@@ -33,6 +33,9 @@ func runRoot(t *testing.T, stdin string) (string, string) {
 	os.MkdirAll(bin, 0o755)
 	os.WriteFile(filepath.Join(bin, "sudo"), []byte(fakeSudo), 0o755)
 	os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\necho 1000\n"), 0o755)
+	if cached {
+		os.WriteFile(filepath.Join(d, "cached"), nil, 0o600)
+	}
 	body := "IFS= read -r tok; echo \"script got $tok\"\n"
 	cmd := exec.Command("sh", "-c", Join("lib/root.sh")+body)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE="+d, "HAVE_PASS=1",
@@ -49,15 +52,20 @@ func runRoot(t *testing.T, stdin string) (string, string) {
 // A wrong sudo password must not make sudo read the token meant for the
 // script as another try; the right one runs the script with the token.
 func TestSudoPasswordNeverConsumesInput(t *testing.T) {
-	out, log := runRoot(t, "wrong\nrcch_secret\n")
+	out, log := runRoot(t, "wrong\nrcch_secret\n", false)
 	if !strings.Contains(out, "rcc-wrong-sudo-password") || strings.Contains(out, "script got") {
 		t.Fatalf("wrong password: %q", out)
 	}
 	if strings.Contains(log, "-S") {
 		t.Fatalf("sudo read the password from stdin: %q", log)
 	}
-	out, _ = runRoot(t, "right\nrcch_secret\n")
+	out, _ = runRoot(t, "right\nrcch_secret\n", false)
 	if !strings.Contains(out, "script got rcch_secret") {
 		t.Fatalf("right password: %q", out)
+	}
+	// sudo remembers the password by now (a second script, say): it is still
+	// not the script's input.
+	if out, _ = runRoot(t, "right\nrcch_secret\n", true); !strings.Contains(out, "script got rcch_secret") {
+		t.Fatalf("remembered password: %q", out)
 	}
 }

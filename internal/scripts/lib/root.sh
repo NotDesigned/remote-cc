@@ -5,6 +5,9 @@
 set -e
 if [ "$(id -u)" != 0 ]; then
   command -v sudo >/dev/null || { echo "rcc: not logged in as root and sudo is not installed" >&2; exit 3; }
+  # Taken off stdin even if sudo turns out not to ask for it: what follows is
+  # the script's input.
+  if [ "${HAVE_PASS:-0}" = 1 ]; then IFS= read -r RCC_SUDO_PW || true; fi
   if sudo -n true 2>/dev/null; then
     exec sudo -n sh -c "$(printf %s "$SELF_B64" | base64 -d)"
   fi
@@ -13,7 +16,6 @@ if [ "$(id -u)" != 0 ]; then
   # sudo -S asks again after a wrong password and would read the next stdin
   # line (a token meant for the script) as a password. The helper holds no
   # secret; it prints the variable it inherits from here.
-  IFS= read -r RCC_SUDO_PW || true
   rcc_ap=$(mktemp)
   # shellcheck disable=SC2016 # expanded when sudo runs the helper
   printf '#!/bin/sh\nprintf "%%s\\n" "$RCC_SUDO_PW"\n' > "$rcc_ap"
