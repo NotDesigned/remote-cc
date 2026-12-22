@@ -77,7 +77,8 @@ func (e *mountEnv) mount(homeCfg, checks string) (out, msgs string) {
 	os.Chmod(e.bin+"/sshfs", 0o755)
 	root := filepath.Join(e.dir, "proj")
 	cmd := exec.Command("unshare", "-rm", "--propagation", "private", "sh", "-c", mountScript, "sh",
-		root, "opts", e.prof, e.acct, homeCfg, e.def, e.shared, filepath.Join(e.dir, "run", "ide"))
+		root, "opts", e.prof, e.acct, homeCfg, e.def, e.shared, filepath.Join(e.dir, "run", "ide"),
+		filepath.Join(e.dir, "run", "notes.md"), filepath.Join(e.dir, "managed"))
 	cmd.Env = append(e.env(), "ACCT="+e.acct)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -153,6 +154,30 @@ echo new-skill > "$HOME/.claude/skills/s2.md"
 	}
 	if fi, err := os.Lstat(e.shared + "/claude"); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Error("the shared dir's link changed outside the namespace")
+	}
+}
+
+// The notes are for every Claude Code started in the session, also the ones
+// remote-control starts itself, and for no other session.
+func TestMountShowsNotes(t *testing.T) {
+	e := newMountEnv(t)
+	managed := e.dir + "/managed"
+	show := `cat "` + managed + `/CLAUDE.md" "` + managed + `/managed-settings.json" 2>/dev/null || true`
+	e.write(e.dir+"/run/notes.md", "where things run\n")
+	if out, msgs := e.mount("", show); out != "where things run\n" {
+		t.Fatalf("no managed directory before: %q, messages: %s", out, msgs)
+	}
+	e.write(managed+"/CLAUDE.md", "the deployer's")
+	e.write(managed+"/managed-settings.json", "settings")
+	if out, msgs := e.mount("", show); out != "the deployer's\n\nwhere things run\nsettings" {
+		t.Fatalf("with the deployer's own files: %q, messages: %s", out, msgs)
+	}
+	if got := e.read(managed + "/CLAUDE.md"); got != "the deployer's" {
+		t.Errorf("changed outside the session: %q", got)
+	}
+	os.Remove(e.dir + "/run/notes.md")
+	if out, _ := e.mount("", show); out != "the deployer'ssettings" {
+		t.Errorf("without notes: %q", out)
 	}
 }
 
