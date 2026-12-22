@@ -787,11 +787,13 @@ func (d *daemon) startPTY(cmd *exec.Cmd, pc *proto.Conn, size Size) (out func(),
 // everything Claude Code wrote, however long it takes to send, but not
 // for a background child that holds a pipe open without writing.
 func (d *daemon) startPipes(cmd *exec.Cmd, pc *proto.Conn, noStdin bool) (out func(), input func(proto.Frame), err error) {
-	var stdin io.WriteCloser
+	var stdin *proto.Input
 	if !noStdin {
-		if stdin, err = cmd.StdinPipe(); err != nil {
+		w, err := cmd.StdinPipe()
+		if err != nil {
 			return nil, nil, err
 		}
+		stdin = proto.NewInput(w)
 	}
 	var readers [2]*os.File
 	var writers [2]*os.File

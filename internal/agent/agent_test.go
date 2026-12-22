@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"remote-cc/internal/pathmap"
 	"remote-cc/internal/procjob"
@@ -133,6 +134,59 @@ func TestClaudeStyleCommand(t *testing.T) {
 	if r.exit.Code != 3 || !strings.Contains(r.out, "before") {
 		t.Fatalf("exit=%+v stdout=%q stderr=%q", r.exit, r.out, r.errOut)
 	}
+}
+
+// A command's background job outlives it, as it would in a terminal: a dev
+// server started with & keeps running after the command that started it.
+func TestBackgroundJobOutlivesCommand(t *testing.T) {
+	addr := startAgent(t)
+	local, rdir := remoteDir(t)
+	r := call(t, addr, proto.Start{Cmd: `(sleep 1.5; echo alive > late) >/dev/null 2>&1 &`, Cwd: rdir})
+	if r.failure != "" || r.exit.Code != 0 {
+		t.Fatalf("failure=%q exit=%+v stderr=%q", r.failure, r.exit, r.errOut)
+	}
+	if !appears(filepath.Join(local, "late"), 10*time.Second) {
+		t.Fatal("the background job was killed when its command ended")
+	}
+}
+
+// When the shim goes away (Claude Code killed it), its command ends, also
+// one that does not read the input still waiting for it.
+func TestCommandEndsWithShim(t *testing.T) {
+	for name, stdin := range map[string]int{"no input": 0, "unread input": 1 << 20} {
+		t.Run(name, func(t *testing.T) {
+			addr := startAgent(t)
+			local, rdir := remoteDir(t)
+			nc, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer nc.Close()
+			c := proto.NewConn(nc)
+			c.WriteJSON(proto.TStart, proto.Start{Version: proto.Version, Token: "tok", Cwd: rdir,
+				Cmd: `echo up > up; sleep 2; echo alive > late`})
+			if !appears(filepath.Join(local, "up"), 10*time.Second) {
+				t.Fatal("the command did not start")
+			}
+			if stdin > 0 {
+				proto.ChunkWriter{C: c, T: proto.TStdin}.Write(make([]byte, stdin))
+			}
+			nc.Close()
+			if appears(filepath.Join(local, "late"), 4*time.Second) {
+				t.Fatal("the command went on without its shim")
+			}
+		})
+	}
+}
+
+// appears reports whether path exists within d.
+func appears(path string, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func TestForwardedGit(t *testing.T) {

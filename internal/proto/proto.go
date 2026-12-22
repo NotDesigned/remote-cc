@@ -149,3 +149,44 @@ func (w ChunkWriter) Write(p []byte) (int, error) {
 	}
 	return total, nil
 }
+
+// Input feeds a program's stdin from a queue, so that a program that does not
+// read it holds up neither the frames behind the input (signals) nor the news
+// that the connection ended. One goroutine uses it.
+type Input struct {
+	queue  chan []byte
+	closed bool
+}
+
+// inputQueue is how many frames may wait (up to 64 KiB each); then Write
+// blocks, and the sender is held back as by the pipe itself.
+const inputQueue = 256
+
+// NewInput writes to w, and closes it after Close.
+func NewInput(w io.WriteCloser) *Input {
+	in := &Input{queue: make(chan []byte, inputQueue)}
+	go func() {
+		defer w.Close()
+		var err error
+		for p := range in.queue {
+			if err == nil { // else the program no longer reads: drop the rest
+				_, err = w.Write(p)
+			}
+		}
+	}()
+	return in
+}
+
+func (in *Input) Write(p []byte) {
+	if !in.closed {
+		in.queue <- p
+	}
+}
+
+// Close ends the input after what is queued.
+func (in *Input) Close() {
+	if !in.closed {
+		in.closed = true
+		close(in.queue)
+	}
+}

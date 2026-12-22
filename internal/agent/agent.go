@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"remote-cc/internal/pathmap"
@@ -204,24 +205,30 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	procjob.TrackGroup(cmd.Process.Pid)
 	a.logf("run pid=%d cwd=%s cmd=%s", cmd.Process.Pid, dir, summarize(st.Cmd))
 
+	// Once the command has ended, its process group is whatever it left in
+	// the background: signals and the shim's end are no longer for it.
+	var ended atomic.Bool
 	// Pump frames from the shim: stdin, signals, and disconnects.
 	go func() {
+		in := proto.NewInput(stdin)
+		defer in.Close()
 		for {
 			f, err := c.Read()
 			if err != nil {
 				// Shim went away (killed, or ssh dropped): take the job down.
-				signalGroup(cmd, "KILL")
-				stdin.Close()
+				if !ended.Load() {
+					signalGroup(cmd, "KILL")
+				}
 				return
 			}
 			switch f.Type {
 			case proto.TStdin:
-				stdin.Write(f.Payload)
+				in.Write(f.Payload)
 			case proto.TStdinEOF:
-				stdin.Close()
+				in.Close()
 			case proto.TSignal:
 				var s proto.Signal
-				if json.Unmarshal(f.Payload, &s) == nil {
+				if json.Unmarshal(f.Payload, &s) == nil && !ended.Load() {
 					a.logf("signal %s -> pid=%d", s.Name, cmd.Process.Pid)
 					signalGroup(cmd, s.Name)
 				}
@@ -230,6 +237,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	}()
 
 	werr := cmd.Wait()
+	ended.Store(true)
 	if flush != nil {
 		flush()
 	}
