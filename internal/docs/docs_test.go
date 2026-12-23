@@ -337,7 +337,7 @@ var forbidden = []struct{ re, say string }{
 	{`(?i)\bworkspace\b|前端`, "工作台"},
 	{`(?i)service users`, "用户"},
 	{`用户管理|(?i)admin panel`, "「管理后台」"},
-	{`工作台 → 代理|工作台 → API`, "「代理与 API」面板"},
+	{`工作台 → 代理|工作台 → API|「代理与 API」`, "「网络与接入」面板"},
 	{`代理池`, "代理来源"},
 	{`代理节点|出口节点`, "节点"},
 	{`部署默认出口|(?i)deployment default exit`, "出口"},
