@@ -286,7 +286,7 @@ func TestQuickStart(t *testing.T) {
 }
 
 // TestRCBLinks: links to the other repository use the anchors both agreed on
-// (docs/documentation.md, 「对外锚点」). With RCC_TEST_RCB_LINKS=1 (release.sh)
+// (docs/documentation.md, 「对外锚点」), and both use the same terms. With RCC_TEST_RCB_LINKS=1 (release.sh)
 // they must exist there, too.
 func TestRCBLinks(t *testing.T) {
 	linkRe := regexp.MustCompile(regexp.QuoteMeta(rcbDocs) + `[^)>\s]+`)
@@ -310,6 +310,16 @@ func TestRCBLinks(t *testing.T) {
 	}
 	if os.Getenv("RCC_TEST_RCB_LINKS") == "" {
 		return
+	}
+	theirs, err := fetch("https://raw.githubusercontent.com/NotDesigned/remote-claude-browser/main/" + rulesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := load(t, rulesFile).section("术语")
+	for i, l := range parse(rulesFile, theirs).section("术语") {
+		if i >= len(ours) || ours[i] != l {
+			t.Errorf("%s 「术语」 differs from RCB's, which has: %s", rulesFile, l)
+		}
 	}
 	pages := map[string]map[string]bool{}
 	for u := range agreed {
