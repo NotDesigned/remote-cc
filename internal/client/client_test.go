@@ -1,10 +1,12 @@
 package client
 
 import (
+	"path"
 	"strings"
 	"testing"
 	"time"
 
+	"remote-cc/internal/pathmap"
 	"remote-cc/internal/scripts"
 )
 
@@ -25,5 +27,21 @@ func TestUpdatingMark(t *testing.T) {
 func TestDeviceInviteTooLong(t *testing.T) {
 	if err := DeviceInvite("no-such-cc", 720*time.Hour); err == nil || !strings.Contains(err.Error(), "at most 168h") {
 		t.Errorf("%v", err)
+	}
+}
+
+// A project on a Windows network path is refused with the reason: the server
+// knows no path that begins with two slashes, and with one it is another
+// directory here.
+func TestNetworkPathRefused(t *testing.T) {
+	for _, p := range []string{`\\wsl.localhost\Ubuntu\home\me\proj`, `\\nas\share\proj`} {
+		remote := pathmap.ToRemote("windows", p)
+		if back := pathmap.ToLocal("windows", path.Clean(remote)); back == p {
+			t.Errorf("%s now survives the way to the server and back: no need to refuse it", p)
+		}
+		s := &session{facts: map[string]string{"home": "/root"}, remote: remote, cwd: remote}
+		if err := s.mounts(nil); err == nil || !strings.Contains(err.Error(), "network path") {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }

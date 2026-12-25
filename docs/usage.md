@@ -32,7 +32,7 @@ remote-cc -v <服务器>-cc                         # 显示过程；-vv、-vvv�
 - Glob、Grep 搜索项目目录时，用电脑上的 ripgrep（`rg`）在电脑上搜索，和本地一样快；电脑上没有 `rg` 时改在容器里经网络逐个读文件，大仓库要几十秒。所以建议在电脑上装 ripgrep（`brew install ripgrep`、`apt install ripgrep`、`winget install BurntSushi.ripgrep.MSVC`）。Claude Code 原生版默认不提供这两个工具（它用 Bash 里的 `grep`、`find`，同样在电脑上执行），需要时在 `--` 后加 `--allowedTools Glob,Grep`。
 - remote-cc 会给 Claude 追加一段说明（`--append-system-prompt`，加不加 `-p` 都一样），告诉它下文「在哪里执行」里的要点：命令、hooks 和 statusLine 在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，用户级配置在容器里的哪个目录。`--no-prompt` 或环境变量 `RCC_PROMPT=0` 关闭这段说明。你自己传的 `--append-system-prompt` 接在它后面（Claude Code 只认最后一个，所以合成一个）；`--` 后第一个参数是 `remote-control` 这类子命令时，说明改放在这个会话看到的 `/etc/claude-code/CLAUDE.md` 里，`remote-control` 启动的每个会话都能读到。
 - 容器里是 root。remote-cc 默认给 claude 设置 `IS_SANDBOX=1`，所以 `--dangerously-skip-permissions` 可用；`--no-is-sandbox` 关闭。
-- Windows 上命令在 Git for Windows 的 bash 里执行。remote-cc 启动前会先在电脑的 shell 里试跑一条命令，失败就停下并显示原因；可以用环境变量 `RCC_SHELL` 指定 bash 的路径。
+- Windows 上命令在 Git for Windows 的 bash 里执行。remote-cc 启动前会先在电脑的 shell 里试跑一条命令，失败就停下并显示原因；可以用环境变量 `RCC_SHELL` 指定 bash 的路径。项目目录要在一个盘符下：网络共享（`\\nas\share`）先映射成盘符，WSL 里的项目在 WSL 里运行 remote-cc。
 - 会话结束时，remote-cc 在电脑上启动的命令（包括后台命令）都会被结束，容器里的挂载也会卸载。关闭终端窗口时同样如此。remote-cc 被 `kill -9` 时，电脑上的命令立即结束，容器里的 Claude Code 在 10 分钟后结束。
 - 同一台服务器 10 分钟内再次启动（会话或 `account`、`device` 命令）会复用上一次的 ssh 连接，不用重新握手。Windows 上没有这一项。
 - 电脑上的 stdin 或 stdout 不是终端时（例如 `remote-cc <服务器>-cc -- -p "总结" < notes.txt | jq`），Claude Code 不在伪终端里运行：stdin、stdout、stderr 原样传过去，stdin 的结束也传过去，退出码相同，Ctrl-C 和 `kill` 发出的信号转给它。stdout 的读者提前退出时（如 `| head -1`），Claude Code 的 stdout 也随之关闭，和在本地一样。

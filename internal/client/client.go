@@ -681,6 +681,9 @@ var coveredOnServer = []string{"/bin", "/boot", "/dev", "/etc", "/lib", "/lib64"
 // mountable says why dir (server form) cannot be mounted at the same path
 // on the server, or nil.
 func (s *session) mountable(dir string) error {
+	if strings.HasPrefix(dir, "//") { // Windows' \\server\share: no path there keeps both slashes
+		return fmt.Errorf("%s is a network path, which cannot be mounted on the server: give the share a drive letter (net use), or, if it is WSL's, run remote-cc in WSL", dir)
+	}
 	keep := append([]string{s.facts["home"], s.cacheDir(), path.Dir(s.facts["claude"])}, coveredOnServer...)
 	for _, k := range keep {
 		if k != "" && k != "." && within(k, dir, "/") {
