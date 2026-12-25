@@ -87,7 +87,7 @@ remote-cc claude install                      # 在 remote-cc 的数据目录放
 - **传过去什么**：全部参数、stdin、stdout、stderr、退出码和信号都原样传过去（见上文「会话」），所以 `-p`、`--output-format stream-json`、`--input-format stream-json` 和 SDK 的权限回调、hooks、SDK 自己进程里的 MCP 工具都照常可用。程序为 Claude Code 设置的环境变量（如模型、思考预算、超时，`CLAUDE_CODE_*` 等）也带过去；容器的 Claude 账号就是身份，所以 `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL` 这类凭据和接口地址默认不带，设置 `RCC_FORWARD_AUTH=1` 才带（`--rcb` 时从不带）。挂载的是当前目录所在的 git 仓库顶层（不会是 home 目录），没有仓库时就是当前目录，Claude Code 在当前目录里启动。
 - **电脑上的 localhost**：Claude Code 要连的地址在电脑的 localhost 上时，会话把这个端口转到容器里：`RCC_FORWARD_AUTH=1` 带过去的 `ANTHROPIC_BASE_URL`（例如本地的 API 代理）、`--mcp-config` 里 http 类 MCP 服务器的地址、电脑上 `~/.claude/ide` 里编辑器的锁文件（工作区包含当前目录的，或者运行它的编辑器终端那一个），这样编辑器集成也能用。地址里要写明端口。同一容器里另一个会话已经转发了同一端口时，这个会话换一个端口，并改写上面这些地址。`--rcb` 会话不转发。
 - **只答版本**：`claude --version` 直接问容器，不开会话，结果保留几分钟；`claude update`、`claude install` 这类安装和更新 Claude Code 的命令被拒绝，容器里的 Claude Code 由部署者升级。
-- **对话历史**：对话记录在容器的历史档案里，`--continue`、`--resume` 照常可用。读电脑上 `~/.claude/projects` 的程序（会话列表、用量统计）看不到它们；设置 `RCC_HISTORY_MIRROR=1` 时，每次结束后把这个目录的对话记录复制到电脑上 Claude Code 的 `projects` 目录。
+- **对话历史**：对话记录在容器的历史档案里，`--continue`、`--resume` 照常可用。读电脑上 `~/.claude/projects` 的程序（会话列表、用量统计）看不到它们；设置 `RCC_HISTORY_MIRROR=1` 时，每次结束后把这个目录的对话记录复制到电脑上 Claude Code 的 `projects` 目录；只复制对话，在电脑上接着写过的对话保持原样。
 - **启动时间**：每次调用都是一个新会话。remote-cc 自己约半秒，之后 Claude Code 启动时要经挂载读一百多次项目里的文件，每次一个往返，所以离服务器越远越慢（往返 56 毫秒时约 12 秒）。`-v` 显示过程，对应的环境变量是 `RCC_VERBOSE=1`。
 
 ## Claude 账号

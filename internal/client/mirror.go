@@ -2,9 +2,11 @@ package client
 
 import (
 	"archive/tar"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -47,10 +49,14 @@ func localConfigDir() (string, error) {
 	return filepath.Join(home, ".claude"), err
 }
 
+// transcripts lists the conversations in a project's folder: ID.jsonl, and
+// the files of ID/ (its subagents, large results). The rest is not history:
+// memory/ is what Claude Code remembers of the project, here and there apart.
+const transcripts = `find . -type f \( -name '*.jsonl' ! -path './*/*' -o -path './????????-????-????-????-????????????/*' \)`
+
 // mirrorHistory copies the transcripts of the session's working directory
 // (projects/<slug> of the history profile, or of the account) from the
-// server into the local Claude Code's projects/<slug>, file by file: files
-// there that are not on the server are kept.
+// server into the local Claude Code's projects/<slug>.
 func (s *session) mirrorHistory() error {
 	base := s.ccfg
 	if s.prof != "" {
@@ -63,7 +69,7 @@ func (s *session) mirrorHistory() error {
 	}
 	dst := filepath.Join(cfg, "projects", projectSlug(s.localCwd))
 	c := s.conn.Script(false, []string{"-o", "ConnectTimeout=10"}, remote.Vars("D", src)+`cd "$D" 2>/dev/null || exit 0
-exec tar -cf - .`)
+`+transcripts+` | tar -cf - -T -`)
 	out, err := c.StdoutPipe()
 	if err != nil {
 		return err
@@ -72,7 +78,7 @@ exec tar -cf - .`)
 	if err := c.Start(); err != nil {
 		return err
 	}
-	n, err := untar(out, dst)
+	n, err := s.untar(out, dst)
 	out.Close() // after a failure here, the server's side must not wait to send the rest
 	if werr := c.Wait(); err == nil && werr != nil {
 		err = werr
@@ -81,9 +87,10 @@ exec tar -cf - .`)
 	return err
 }
 
-// untar writes the regular files and directories of a tar stream under
-// dst, nothing outside it.
-func untar(r io.Reader, dst string) (int, error) {
+// untar writes the regular files of a tar stream under dst, nothing outside
+// it. A transcript only grows: one here that the server's does not begin
+// with went on here, and is kept.
+func (s *session) untar(r io.Reader, dst string) (int, error) {
 	tr := tar.NewReader(r)
 	n := 0
 	for {
@@ -95,36 +102,68 @@ func untar(r io.Reader, dst string) (int, error) {
 			return n, err
 		}
 		name := path.Clean(strings.TrimPrefix(h.Name, "./"))
-		if name == "." || name == ".." || strings.HasPrefix(name, "../") || path.IsAbs(name) {
+		if h.Typeflag != tar.TypeReg || name == "." || name == ".." || strings.HasPrefix(name, "../") || path.IsAbs(name) {
 			continue
 		}
 		p := filepath.Join(dst, filepath.FromSlash(name))
-		switch h.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(p, 0o700); err != nil {
-				return n, err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-				return n, err
-			}
-			f, err := os.OpenFile(p+".rcc-tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-			if err != nil {
-				return n, err
-			}
-			_, err = io.Copy(f, tr)
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-			if err == nil {
-				err = os.Rename(p+".rcc-tmp", p)
-			}
-			if err != nil {
-				os.Remove(p + ".rcc-tmp")
-				return n, err
-			}
-			os.Chtimes(p, time.Now(), h.ModTime)
-			n++
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return n, err
+		}
+		f, err := os.OpenFile(p+".rcc-tmp", os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+		if err != nil {
+			return n, err
+		}
+		_, err = io.Copy(f, tr)
+		goesOn := false
+		if err == nil {
+			goesOn, err = beginsWith(f, p)
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil && goesOn {
+			err = os.Rename(f.Name(), p)
+		}
+		if err != nil || !goesOn {
+			os.Remove(f.Name())
+		}
+		if err != nil {
+			return n, err
+		}
+		if !goesOn {
+			s.conn.Logf("history mirror: %s went on here; kept", p)
+			continue
+		}
+		os.Chtimes(p, time.Now(), h.ModTime)
+		n++
+	}
+}
+
+// beginsWith reports whether f begins with all of the file at p (which may
+// be missing).
+func beginsWith(f *os.File, p string) (bool, error) {
+	old, err := os.Open(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer old.Close()
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	a, b := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		n, err := old.Read(a)
+		if _, ferr := io.ReadFull(f, b[:n]); ferr != nil || !bytes.Equal(a[:n], b[:n]) {
+			return false, nil
+		}
+		if err == io.EOF {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
 		}
 	}
 }
