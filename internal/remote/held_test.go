@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,47 +25,60 @@ func fakeSSH(t *testing.T) Target {
 	return Target{SSH: p, Dest: "test"}
 }
 
-// A shared connection that is up but dead: the probe through it gets no
-// answer within masterWait; the shared connection is retired ("-O stop":
-// sessions riding it go on, new calls connect afresh) and the probe runs on
-// a new one.
+// A shared connection that is up but dead: whatever goes over it first gets
+// no answer within masterWait. The shared connection is retired ("-O stop":
+// sessions riding it go on, new calls connect afresh) and that first call
+// runs on a new one.
 func TestDeadMaster(t *testing.T) {
-	tg := fakeSSH(t)
-	dir := t.TempDir()
-	// "-O check" says the master is up; until "-O stop", commands hang.
-	script := `#!/bin/sh
+	defer func(w time.Duration) { masterWait = w }(masterWait)
+	masterWait = 300 * time.Millisecond
+	output := func(cmd *exec.Cmd) (string, error) {
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	for name, first := range map[string]func(c *Conn) (string, error){
+		"FactsHeld": func(c *Conn) (string, error) {
+			f, h, err := c.FactsHeld("echo a=1")
+			if err != nil {
+				return "", err
+			}
+			h.Close()
+			return "a=" + f["a"] + "\n", nil
+		},
+		"Facts":  func(c *Conn) (string, error) { f, err := c.Facts("echo a=1"); return "a=" + f["a"] + "\n", err },
+		"Script": func(c *Conn) (string, error) { return output(c.Script(false, nil, "echo a=1")) },
+		"Raw":    func(c *Conn) (string, error) { return output(c.Raw("echo a=1")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tg := fakeSSH(t)
+			dir := t.TempDir()
+			// "-O check" says the master is up; until "-O stop", commands hang.
+			script := `#!/bin/sh
 for a; do last=$a; case $a in check) exit 0 ;; stop) touch "` + dir + `/retired"; exit 0 ;; esac; done
 # like ssh, which hands its stdout to the shared connection's process
 [ -e "` + dir + `/retired" ] || { sleep 30 & exec sleep 30; }
 exec sh -c "$last"
 `
-	if err := os.WriteFile(tg.SSH, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	p := controlPathName(tg)
-	os.MkdirAll(filepath.Dir(p), 0o700)
-	os.WriteFile(p, nil, 0o600) // the socket
-	c, err := Open(tg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	if !c.masterUp {
-		t.Fatal("the shared connection was not seen")
-	}
-	defer func(w time.Duration) { masterWait = w }(masterWait)
-	masterWait = 300 * time.Millisecond
-	start := time.Now()
-	f, h, err := c.FactsHeld("echo a=1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h.Close()
-	if f["a"] != "1" || time.Since(start) > 5*time.Second {
-		t.Fatalf("facts %v after %v", f, time.Since(start))
-	}
-	if _, err := os.Stat(filepath.Join(dir, "retired")); err != nil {
-		t.Fatal("the shared connection was not retired")
+			if err := os.WriteFile(tg.SSH, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			p := controlPathName(tg)
+			os.MkdirAll(filepath.Dir(p), 0o700)
+			os.WriteFile(p, nil, 0o600) // the socket
+			c, err := Open(tg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			start := time.Now()
+			out, err := first(c)
+			if err != nil || out != "a=1\n" || time.Since(start) > 5*time.Second {
+				t.Fatalf("%q, %v after %v", out, err, time.Since(start))
+			}
+			if _, err := os.Stat(filepath.Join(dir, "retired")); err != nil {
+				t.Fatal("the shared connection was not retired")
+			}
+		})
 	}
 }
 

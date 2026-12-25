@@ -34,20 +34,16 @@ esac`
 // skips a new ssh channel (two round trips) or, without multiplexing
 // (Windows), a new ssh connection.
 //
-// A shared ssh connection can be up but dead (its network went away while
-// this computer slept, or with a Wi-Fi switch): ssh would wait for it until
-// it gives up on it (about 50 s) and then fail. So through a shared
-// connection, the facts must come within masterWait; otherwise the shared
-// connection is retired (another session riding it, if only stalled, goes
-// on) and the probe runs again on a new one.
+// The facts are also the first thing to come over a shared ssh connection
+// found at Open (see proveMaster, which this saves a round trip).
 func (c *Conn) FactsHeld(script string) (map[string]string, *Held, error) {
-	if c.masterUp {
+	if c.unproven {
+		c.unproven = false
 		f, h, err := c.factsHeld(script, masterWait)
 		if !errors.Is(err, errMasterSlow) {
 			return f, h, err
 		}
-		c.Logf("the shared ssh connection did not answer within %v; connecting afresh", masterWait)
-		c.RetireMaster()
+		c.retireDead()
 	}
 	return c.factsHeld(script, 0)
 }
@@ -57,10 +53,6 @@ func (c *Conn) Hold() (*Held, error) {
 	_, h, err := c.factsHeld("", 0)
 	return h, err
 }
-
-// masterWait is how long a shared ssh connection has to answer the probe.
-// Through a live one the probe takes a few round trips.
-var masterWait = 4 * time.Second
 
 var errMasterSlow = errors.New("the shared ssh connection did not answer")
 
