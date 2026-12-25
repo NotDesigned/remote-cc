@@ -8,24 +8,34 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"remote-cc/internal/remote"
 	"remote-cc/internal/scripts"
 )
 
 // projectSlug is the name Claude Code gives a working directory's folder
-// under projects/: every character other than a letter or digit becomes
-// "-" (/home/me/proj: -home-me-proj; C:\me\proj: C--me-proj).
+// under projects/: every UTF-16 unit that is not an ASCII letter or digit
+// becomes "-" (/home/me/proj: -home-me-proj; C:\me\proj: C--me-proj), and a
+// name over 200 is cut there and gets a hash of the path.
 func projectSlug(dir string) string {
-	b := []byte(dir)
-	for i, c := range b {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
-			b[i] = '-'
+	units := utf16.Encode([]rune(dir))
+	b := make([]byte, len(units))
+	var hash int32
+	for i, u := range units {
+		hash = hash*31 + int32(u)
+		b[i] = '-'
+		if u >= 'a' && u <= 'z' || u >= 'A' && u <= 'Z' || u >= '0' && u <= '9' {
+			b[i] = byte(u)
 		}
 	}
-	return string(b)
+	if len(b) <= 200 {
+		return string(b)
+	}
+	return string(b[:200]) + "-" + strconv.FormatInt(max(int64(hash), -int64(hash)), 36)
 }
 
 // localConfigDir is the local Claude Code's configuration directory.

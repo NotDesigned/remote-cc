@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -49,8 +50,16 @@ func TestRewriteArgs(t *testing.T) {
 	}
 }
 
+// What Claude Code 2.1.325 made of these paths.
 func TestProjectSlug(t *testing.T) {
-	for in, want := range map[string]string{"/home/me/my.proj_x": "-home-me-my-proj-x", `C:\me\proj`: "C--me-proj", "/c/me/proj": "-c-me-proj"} {
+	long := "/tmp/audit-rcc-client/w/long" + strings.Repeat("/"+strings.Repeat("abcdefghij", 5), 5)
+	for in, want := range map[string]string{
+		"/home/me/my.proj_x": "-home-me-my-proj-x", `C:\me\proj`: "C--me-proj", "/c/me/proj": "-c-me-proj",
+		"/tmp/audit-rcc-client/w/项目 a_b":             "-tmp-audit-rcc-client-w----a-b",
+		"/tmp/audit-rcc-client/w/emoji-😀-x":          "-tmp-audit-rcc-client-w-emoji----x",
+		"/tmp/audit-rcc-client/w/re\u0301sume\u0301": "-tmp-audit-rcc-client-w-re-sume-",
+		long: strings.ReplaceAll(long, "/", "-")[:200] + "-bkkikk",
+	} {
 		if got := projectSlug(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
