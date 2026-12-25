@@ -33,12 +33,13 @@ func TestRewriteArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"-p", "--settings", "/run/x/arg-1-settings.json", "--mcp-config", "/run/x/arg-2-mcp.json", `{"mcpServers":{"a":{}}}`,
-		"--append-system-prompt", "also this", "--system-prompt-file", "/run/x/arg-3-system-prompt.txt",
+		"--append-system-prompt-file=/run/x/arg-3-append-system-prompt.txt", "--system-prompt-file", "/run/x/arg-4-system-prompt.txt",
 		"--add-dir", dir + "/other", "/no/such", "--plugin-dir", zip, "--settings", `{"a":1}`, "--model", "m", "--", "--settings", "x"}
 	if !reflect.DeepEqual(r.Args, want) {
 		t.Errorf("args\n got %q\nwant %q", r.Args, want)
 	}
-	if len(r.Files) != 3 || string(r.Files[0].Content) != `{"model":"x"}` || string(r.Files[2].Content) != "be brief" {
+	if len(r.Files) != 4 || string(r.Files[0].Content) != `{"model":"x"}` || string(r.Files[3].Content) != "be brief" ||
+		r.Append != r.Files[2].Name || string(r.Files[2].Content) != "also this" {
 		t.Errorf("files %+v", r.Files)
 	}
 	if !reflect.DeepEqual(r.Dirs, []string{dir + "/other", dir + "/plugins"}) {

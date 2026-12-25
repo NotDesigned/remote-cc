@@ -3,6 +3,7 @@ package client
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,14 +15,12 @@ import (
 // name, but a program that runs claude names them on this computer. So
 // before the session starts, rcc turns them into something the server has:
 //
-//   - --settings, --agents, --mcp-config, --system-prompt-file name files
-//     (or hold JSON): rcc reads them here and writes their contents into
-//     the session's directory on the server (argFile), the argument then
-//     naming that copy. (Claude Code starts an MCP server that runs as a
-//     command through CLAUDE_CODE_SHELL_PREFIX: it runs here, as it would
-//     without rcc.)
-//   - --append-system-prompt-file: its text becomes --append-system-prompt
-//     (merged with remote-cc's own by withSystemPrompt).
+//   - --settings, --agents, --mcp-config, --system-prompt-file and
+//     --append-system-prompt-file name files (or hold JSON): rcc reads them
+//     here and writes their contents into the session's directory on the
+//     server (argFile), the argument then naming that copy. (Claude Code
+//     starts an MCP server that runs as a command through
+//     CLAUDE_CODE_SHELL_PREFIX: it runs here, as it would without rcc.)
 //   - --add-dir and --plugin-dir name directories (a plugin may be a .zip:
 //     its directory): they are mounted at the same path, like the project.
 //
@@ -48,6 +47,9 @@ type rewritten struct {
 	Files []argFile
 	Dirs  []string // directories here (native, absolute) to mount
 	MCP   [][]byte // the MCP configurations (--mcp-config), as read
+	// Append is the name of --append-system-prompt-file's file ("": none
+	// here; claude reads the last one).
+	Append string
 }
 
 // fileFlags take one file or JSON; variadicFlags take values up to the next
@@ -97,6 +99,14 @@ func rewriteArgs(args []string, e argsEnv) (rewritten, error) {
 				return v, err
 			}
 			return file("system-prompt.txt", b), nil
+		case flag == "--append-system-prompt-file":
+			b, err := e.read(v)
+			if err != nil || b == nil {
+				return v, err
+			}
+			p := file("append-system-prompt.txt", b)
+			r.Append = path.Base(p)
+			return p, nil
 		case dirFlags[flag]:
 			p := e.abs(v)
 			fi, err := os.Stat(p)
@@ -124,27 +134,6 @@ func rewriteArgs(args []string, e argsEnv) (rewritten, error) {
 		flag, inline, hasInline := strings.Cut(a, "=")
 		if !strings.HasPrefix(a, "--") || !(fileFlags[flag] || variadicFlags[flag] || dirFlags[flag]) {
 			r.Args = append(r.Args, a)
-			continue
-		}
-		if flag == "--append-system-prompt-file" {
-			v := inline
-			if !hasInline {
-				if i+1 >= len(args) {
-					r.Args = append(r.Args, a)
-					continue
-				}
-				i++
-				v = args[i]
-			}
-			b, err := e.read(v)
-			if err != nil {
-				return r, err
-			}
-			if b == nil {
-				r.Args = append(r.Args, flag, v)
-				continue
-			}
-			r.Args = append(r.Args, "--append-system-prompt", string(b))
 			continue
 		}
 		var vals []string

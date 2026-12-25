@@ -129,8 +129,9 @@ var subcommands = map[string]bool{
 // withSystemPrompt adds our prompt to the claude arguments, with or without
 // -p/--print. Claude Code keeps only the last --append-system-prompt, so a
 // user-supplied one is merged after ours. With --append-system-prompt-file
-// or a subcommand (remote-control, mcp, …) the arguments are left alone, and
-// the session gets the prompt as notes instead (session/mount.sh).
+// (a file on the server: startScripts adds ours to one from here) or a
+// subcommand (remote-control, mcp, …) the arguments are left alone, and the
+// session gets the prompt as notes instead (session/mount.sh).
 // Everything after "--" is claude's positional arguments, never an option.
 func withSystemPrompt(args []string, prompt string) ([]string, bool) {
 	if len(args) > 0 && subcommands[args[0]] {

@@ -55,7 +55,7 @@ const (
 // Frames on the terminal stream (proto framing).
 const (
 	tData   proto.FrameType = 1 // raw bytes, both ways
-	tOpen   proto.FrameType = 2 // JSON Open, here → daemon, first frame
+	tOpen   proto.FrameType = 2 // JSON Open, here → daemon, first but for the files (tFile)
 	tResize proto.FrameType = 3 // JSON Size, here → daemon
 	tHangup proto.FrameType = 4 // here → daemon: end Claude Code (SIGHUP)
 	tExit   proto.FrameType = 5 // JSON Exit, daemon → here
@@ -70,6 +70,9 @@ const (
 	// `claude -p … | head -1`); Claude Code's is closed too, and it gets
 	// the same error writing to it as it would here.
 	tStdoutGone proto.FrameType = 11
+	// tFile, before tOpen: the name of a file for the session's directory;
+	// its contents follow as tData (a file may be larger than a frame).
+	tFile proto.FrameType = 12
 )
 
 // Open starts Claude Code: its terminal's size, or pipes, and the
@@ -86,16 +89,13 @@ type Open struct {
 	// Ports are forwarded: the daemon listens on the server's loopback,
 	// at the same port if it is free, and each connection goes to this
 	// computer's. A port taken there (another session forwards it) gets
-	// another: the daemon then changes it in Env, Files and IDE (see
+	// another: the daemon then changes it in Env, IDE and the files (see
 	// remapPorts).
 	Ports []int `json:"ports,omitempty"`
 	// IDE are the editors' lock files Claude Code finds its editor by
 	// (port → contents), written into the session's own ide directory;
 	// their ports are in Ports.
 	IDE map[int]json.RawMessage `json:"ide,omitempty"`
-	// Files are written into the session's directory (name → contents)
-	// before Claude Code starts: the copies of files its arguments name.
-	Files map[string][]byte `json:"files,omitempty"`
 }
 
 type Size struct {

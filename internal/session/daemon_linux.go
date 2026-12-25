@@ -3,6 +3,7 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -405,18 +406,18 @@ func remapPorts(s string, m map[int]int) string {
 	})
 }
 
-// writeFiles writes open's Files into RUN and the editors' lock files into
-// RUN/ide, the session's own (mount.sh shows it at the account's ide
-// directory), with the ports changed as forward chose (ports).
-func (d *daemon) writeFiles(open Open, ports map[int]int) {
-	for name, b := range open.Files {
+// writeFiles writes files into RUN and the editors' lock files into RUN/ide,
+// the session's own (mount.sh shows it at the account's ide directory), with
+// the ports changed as forward chose (ports).
+func (d *daemon) writeFiles(files map[string][]byte, ide map[int]json.RawMessage, ports map[int]int) {
+	for name, b := range files {
 		if name == "" || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") {
 			continue
 		}
 		os.WriteFile(filepath.Join(d.cfg.Run, name), []byte(remapPorts(string(b), ports)), 0o600)
 	}
 	dir := filepath.Join(d.cfg.Run, "ide")
-	for p, b := range open.IDE {
+	for p, b := range ide {
 		if q := ports[p]; q != 0 {
 			os.MkdirAll(dir, 0o700)
 			os.WriteFile(filepath.Join(dir, strconv.Itoa(q)+".lock"), b, 0o600)

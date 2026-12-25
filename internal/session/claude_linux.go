@@ -25,9 +25,8 @@ import (
 // pipes for its stdin, stdout and stderr (Open.Pipe).
 func (d *daemon) terminal(st *yamux.Stream) {
 	pc := proto.NewConn(st)
-	f, err := pc.Read()
-	var open Open
-	if err != nil || f.Type != tOpen || json.Unmarshal(f.Payload, &open) != nil {
+	open, files, err := readOpen(pc)
+	if err != nil {
 		st.Close()
 		return
 	}
@@ -50,7 +49,7 @@ func (d *daemon) terminal(st *yamux.Stream) {
 		}
 		pc.Write(t, []byte(w))
 	}
-	d.writeFiles(open, ports)
+	d.writeFiles(files, open.IDE, ports)
 	env := map[string]string{}
 	for k, v := range open.Env {
 		env[k] = remapPorts(v, ports)
@@ -124,6 +123,29 @@ func (d *daemon) terminal(st *yamux.Stream) {
 	case <-d.finished:
 	}
 	d.end("Claude Code exited")
+}
+
+// readOpen reads what rcc sends before anything else: the files for RUN, then
+// Open.
+func readOpen(pc *proto.Conn) (open Open, files map[string][]byte, err error) {
+	files = map[string][]byte{}
+	for name := ""; ; {
+		f, err := pc.Read()
+		if err != nil {
+			return open, nil, err
+		}
+		switch f.Type {
+		case tFile:
+			name = string(f.Payload)
+			files[name] = nil
+		case tData:
+			files[name] = append(files[name], f.Payload...)
+		case tOpen:
+			return open, files, json.Unmarshal(f.Payload, &open)
+		default:
+			return open, nil, fmt.Errorf("frame %d before the session is open", f.Type)
+		}
+	}
 }
 
 // program is Claude Code as rcc drives it: in a pseudo-terminal, or with pipes.

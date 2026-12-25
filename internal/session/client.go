@@ -48,7 +48,8 @@ type ClientConfig struct {
 	ExtraFiles func(dir string, rw io.ReadWriteCloser) error
 	// Ports are forwarded from the server's loopback to this computer's
 	// (Open.Ports), with the editors' lock files IDE (Open.IDE). RunFiles
-	// go into the session's directory on the server (Open.Files).
+	// (name → contents) are written into the session's directory on the
+	// server before Claude Code starts.
 	Ports    []int
 	IDE      map[int]json.RawMessage
 	RunFiles map[string][]byte
@@ -194,8 +195,16 @@ func Run(cfg ClientConfig) (int, error) {
 		return 1, err
 	}
 	pc := proto.NewConn(ts)
+	for name, b := range cfg.RunFiles {
+		if err := pc.Write(tFile, []byte(name)); err != nil {
+			return 1, err
+		}
+		if _, err := (proto.ChunkWriter{C: pc, T: tData}).Write(b); err != nil {
+			return 1, err
+		}
+	}
 	if err := pc.WriteJSON(tOpen, Open{Size: cfg.size(), Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin,
-		Ports: cfg.Ports, IDE: cfg.IDE, Files: cfg.RunFiles}); err != nil {
+		Ports: cfg.Ports, IDE: cfg.IDE}); err != nil {
 		return 1, err
 	}
 	go cfg.Commands(daemonStreams(mux, cfg.Ports, cfg.Logf))

@@ -241,6 +241,33 @@ mount -t tmpfs none "$d" && echo "$d" > "$d/file" && exec cat >/dev/null
 	checkClean(t, home)
 }
 
+// Files that claude's arguments name may be larger than one argument (128
+// KiB on Linux) or one frame may be; remote-cc's prompt goes before the
+// user's.
+func TestLargeArgumentFiles(t *testing.T) {
+	cfg, home := fakeServer(t, `
+for a; do
+  case $last in
+  --append-system-prompt-file) head -n 1 "$a"; tail -c 9 "$a"; [ "$(wc -c < "$a")" -gt 200000 ] && echo large ;;
+  --system-prompt-file) wc -c < "$a"; cksum < "$a" ;;
+  esac
+  last=$a
+done`)
+	long, huge := strings.Repeat("more\n", 40000), strings.Repeat("0123456789abcde\n", 100000)
+	write(t, cfg.Dir+"/append.md", long+"the end\n")
+	write(t, cfg.Dir+"/system.md", huge)
+	sum, err := exec.Command("sh", "-c", `cksum < "$1"`, "sh", cfg.Dir+"/system.md").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ClaudeArgs = []string{"-p", "--append-system-prompt-file", "append.md", "--system-prompt-file", "system.md"}
+	out, errOut, code := runCaptured(t, cfg, "")
+	if want := "# remote-cc\n\nthe end\nlarge\n" + fmt.Sprintln(len(huge)) + string(sum); out != want || code != 0 {
+		t.Errorf("code %d, got:\n%s\nwant:\n%s\nstderr: %s", code, out, want, errOut)
+	}
+	checkClean(t, home)
+}
+
 // Claude's Bash runs on the user's computer, its skills are on the server. A
 // Bash command that fails over a skill's path says so on stderr, after its own
 // output; hooks and MCP servers, which are not Claude's to correct, do not.

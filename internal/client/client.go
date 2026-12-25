@@ -470,7 +470,13 @@ func (s *session) startScripts() (startScripts, error) {
 		p.Dir, p.ConfigDir, p.ServerHome, p.HomeShadowed = s.remote, s.ccfg, s.facts["home"], homeCfg != ""
 		prompt := systemPrompt(p)
 		var added bool
-		if claudeArgs, added = withSystemPrompt(claudeArgs, prompt); !added {
+		claudeArgs, added = withSystemPrompt(claudeArgs, prompt)
+		switch {
+		case added:
+		case rw.Append != "" && !subcommands[claudeArgs[0]]:
+			s.files[rw.Append] = append([]byte(prompt+"\n\n"), s.files[rw.Append]...)
+			added = true
+		default:
 			notes = prompt // remote-control starts sessions of its own: they read it as the managed CLAUDE.md
 		}
 		s.conn.Logf("system prompt appended: %v", added)
