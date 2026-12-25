@@ -49,10 +49,17 @@ func localConfigDir() (string, error) {
 	return filepath.Join(home, ".claude"), err
 }
 
-// transcripts lists the conversations in a project's folder: ID.jsonl, and
-// the files of ID/ (its subagents, large results). The rest is not history:
-// memory/ is what Claude Code remembers of the project, here and there apart.
-const transcripts = `find . -type f \( -name '*.jsonl' ! -path './*/*' -o -path './????????-????-????-????-????????????/*' \)`
+// mirrorScript sends the conversations in a project's folder (D) as a tar
+// stream: ID.jsonl, and the files of ID/ (its subagents, large results). The
+// rest is not history: memory/ is what Claude Code remembers of the project,
+// here and there apart. Its stdin lists the files that are here already
+// ("SIZE ./PATH"; a transcript only grows); they are left out. tar ends with
+// 1 when another session wrote to a file meanwhile: it is sent as it was.
+const mirrorScript = `cd "$D" 2>/dev/null || exit 0
+{ cat; echo; find . -type f \( -name '*.jsonl' ! -path './*/*' -o -path './????????-????-????-????-????????????/*' \) -printf '%s %p\n'; } |
+  awk '$0 == "" { there = 1; next } !there { here[$0]; next } !($0 in here) { sub(/^[0-9]+ /, ""); print }' |
+  tar -cf - -T -
+[ $? -le 1 ]`
 
 // mirrorHistory copies the transcripts of the session's working directory
 // (projects/<slug> of the history profile, or of the account) from the
@@ -68,8 +75,8 @@ func (s *session) mirrorHistory() error {
 		return err
 	}
 	dst := filepath.Join(cfg, "projects", projectSlug(s.localCwd))
-	c := s.conn.Script(false, []string{"-o", "ConnectTimeout=10"}, remote.Vars("D", src)+`cd "$D" 2>/dev/null || exit 0
-`+transcripts+` | tar -cf - -T -`)
+	c := s.conn.Script(false, []string{"-o", "ConnectTimeout=10"}, remote.Vars("D", src)+mirrorScript)
+	c.Stdin = strings.NewReader(sizes(dst))
 	out, err := c.StdoutPipe()
 	if err != nil {
 		return err
@@ -85,6 +92,22 @@ func (s *session) mirrorHistory() error {
 	}
 	s.conn.Logf("history mirror: %d file(s) from %s to %s", n, src, dst)
 	return err
+}
+
+// sizes lists the files under dir as mirrorScript reads them.
+func sizes(dir string) string {
+	var b strings.Builder
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil {
+			rel, _ := filepath.Rel(dir, p)
+			fmt.Fprintf(&b, "%d ./%s\n", fi.Size(), filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	return b.String()
 }
 
 // untar writes the regular files of a tar stream under dst, nothing outside
@@ -109,7 +132,8 @@ func (s *session) untar(r io.Reader, dst string) (int, error) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			return n, err
 		}
-		f, err := os.OpenFile(p+".rcc-tmp", os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+		// Of its own: another run may be copying the same file.
+		f, err := os.CreateTemp(filepath.Dir(p), filepath.Base(p)+".rcc-*")
 		if err != nil {
 			return n, err
 		}

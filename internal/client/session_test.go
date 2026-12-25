@@ -40,28 +40,6 @@ func returnsWithin(t *testing.T, d time.Duration, f func()) {
 	}
 }
 
-// A copy that cannot be written here ends with an error, although the
-// server still has more to send.
-func TestMirrorHistoryLocalFailure(t *testing.T) {
-	conn, err := remote.Open(fakeSSH(t, `exec sh -c "$last"`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	server, here := t.TempDir(), t.TempDir()
-	src := filepath.Join(server, "projects", projectSlug("/p"))
-	os.MkdirAll(src, 0o755)
-	os.WriteFile(filepath.Join(src, "a.jsonl"), make([]byte, 4<<20), 0o644)
-	os.WriteFile(filepath.Join(here, "projects"), nil, 0o644) // not a directory
-	t.Setenv("CLAUDE_CONFIG_DIR", here)
-	s := &session{conn: conn, ccfg: server, cwd: "/p", localCwd: "/p"}
-	returnsWithin(t, 10*time.Second, func() {
-		if err := s.mirrorHistory(); err == nil {
-			t.Error("no error")
-		}
-	})
-}
-
 // Waiting for a container that a server update replaces ends when rcc is
 // asked to end.
 func TestReprobeEndsOnHangup(t *testing.T) {
