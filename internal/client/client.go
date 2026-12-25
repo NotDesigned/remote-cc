@@ -605,9 +605,11 @@ func (s *session) attempt(connect func(first bool) (io.ReadWriteCloser, error)) 
 	var term live.Terminal
 	if !s.pipe {
 		term = live.StdTerminal()
-		// Ctrl-C is Claude Code's (raw mode carries it there).
-		signal.Ignore(os.Interrupt)
-		defer signal.Reset(os.Interrupt)
+		// Ctrl-C is Claude Code's (raw mode carries it there). Caught,
+		// not ignored, so that commands here keep the default.
+		interrupts := make(chan os.Signal, 1)
+		signal.Notify(interrupts, os.Interrupt)
+		defer signal.Stop(interrupts)
 	}
 	env := live.PassEnv(os.Environ(), s.cfg.ClaudeEnv, s.cfg.ForwardAuth && s.cfg.RCB == nil)
 	var ports []int

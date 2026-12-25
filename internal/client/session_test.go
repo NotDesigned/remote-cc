@@ -5,9 +5,12 @@ package client
 import (
 	"errors"
 	"io"
+	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -155,5 +158,21 @@ func TestStartPipe(t *testing.T) {
 	b, _ := os.ReadFile(args)
 	if len(b) == 0 || strings.Contains(string(b), "g1") || strings.Contains(string(b), remote.Base64(script)[:20]) {
 		t.Errorf("ssh arguments: %s", b)
+	}
+}
+
+// In a terminal Ctrl-C is Claude Code's, and rcc does not end on it; the
+// commands Claude runs here still start with SIGINT as they would without
+// rcc (a program inherits a signal that is ignored).
+func TestCommandsGetSIGINT(t *testing.T) {
+	s := &session{log: log.New(io.Discard, "", 0)}
+	var out []byte
+	s.attempt(func(bool) (io.ReadWriteCloser, error) {
+		syscall.Kill(os.Getpid(), syscall.SIGINT)
+		out, _ = exec.Command("sh", "-c", "kill -INT $$; echo ignored").Output()
+		return nil, io.EOF
+	})
+	if len(out) != 0 {
+		t.Errorf("a command's SIGINT is %s", out)
 	}
 }
