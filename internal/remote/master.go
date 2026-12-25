@@ -82,6 +82,35 @@ func controlPathName(t Target) string {
 	return p
 }
 
+// masterWait is how long a shared ssh connection has to answer the first
+// thing sent over it. A live one takes a few round trips.
+var masterWait = 4 * time.Second
+
+// proveMaster has the shared ssh connection found at Open answer before the
+// first ssh call goes over it. It can be up but dead (its network went away
+// while this computer slept, or with a Wi-Fi switch): ssh would wait for it
+// until it gives up on it (about 50 s) and then fail. If nothing comes
+// within masterWait, it is retired (another session riding it, if only
+// stalled, goes on), and the call makes a new one.
+func (c *Conn) proveMaster() {
+	if !c.unproven {
+		return
+	}
+	c.unproven = false
+	ctx, cancel := context.WithTimeout(context.Background(), masterWait)
+	defer cancel()
+	// Any answer will do, also that this command is refused.
+	exec.CommandContext(ctx, c.T.SSH, append(c.args(false, []string{"-o", "BatchMode=yes"}), c.T.Dest, "true")...).Run()
+	if ctx.Err() != nil {
+		c.retireDead()
+	}
+}
+
+func (c *Conn) retireDead() {
+	c.Logf("the shared ssh connection did not answer within %v; connecting afresh", masterWait)
+	c.RetireMaster()
+}
+
 // DropMaster ends this Conn's shared ssh connection, if one is up. Once a
 // session's connection has been lost, the shared one is most likely dead
 // too, and new ssh calls through it would hang until ssh notices (about
@@ -110,5 +139,5 @@ func (c *Conn) endMaster(op string) {
 	defer cancel()
 	controlCmd(ctx, c.T, c.ctl, op).Run()
 	os.Remove(c.ctl)
-	c.masterUp = false
+	c.unproven = false
 }

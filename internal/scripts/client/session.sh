@@ -54,10 +54,6 @@ ln -sf ../rcc-shim "$CACHE/shims/$SHIM_SHA/rg/rg"
 touch "$CACHE/shims/$SHIM_SHA"
 find "$CACHE/shims" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true
 
-# The mount point's missing parents, removed again when the session ends.
-first="$R"
-while [ ! -e "$(dirname "$first")" ]; do first=$(dirname "$first"); done
-[ -e "$R" ] || printf '%s\n' "$first" > "$RUN/created"
 printf %s "$LAUNCH_B64" | base64 -d > "$RUN/launch.sh"
 printf %s "${NOTES_B64:-}" | base64 -d > "$RUN/notes.md"   # for mount.sh
 

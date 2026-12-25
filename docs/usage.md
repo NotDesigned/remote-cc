@@ -32,7 +32,7 @@ remote-cc -v <服务器>-cc                         # 显示过程；-vv、-vvv�
 - Glob、Grep 搜索项目目录时，用电脑上的 ripgrep（`rg`）在电脑上搜索，和本地一样快；电脑上没有 `rg` 时改在容器里经网络逐个读文件，大仓库要几十秒。所以建议在电脑上装 ripgrep（`brew install ripgrep`、`apt install ripgrep`、`winget install BurntSushi.ripgrep.MSVC`）。Claude Code 原生版默认不提供这两个工具（它用 Bash 里的 `grep`、`find`，同样在电脑上执行），需要时在 `--` 后加 `--allowedTools Glob,Grep`。
 - remote-cc 会给 Claude 追加一段说明（`--append-system-prompt`，加不加 `-p` 都一样），告诉它下文「在哪里执行」里的要点：命令、hooks 和 statusLine 在哪台电脑、什么系统和 shell 上执行，项目目录内外的文件分别在哪里，用户级配置在容器里的哪个目录。`--no-prompt` 或环境变量 `RCC_PROMPT=0` 关闭这段说明。你自己传的 `--append-system-prompt` 接在它后面（Claude Code 只认最后一个，所以合成一个）；`--` 后第一个参数是 `remote-control` 这类子命令时，说明改放在这个会话看到的 `/etc/claude-code/CLAUDE.md` 里，`remote-control` 启动的每个会话都能读到。
 - 容器里是 root。remote-cc 默认给 claude 设置 `IS_SANDBOX=1`，所以 `--dangerously-skip-permissions` 可用；`--no-is-sandbox` 关闭。
-- Windows 上命令在 Git for Windows 的 bash 里执行。remote-cc 启动前会先在电脑的 shell 里试跑一条命令，失败就停下并显示原因；可以用环境变量 `RCC_SHELL` 指定 bash 的路径。
+- Windows 上命令在 Git for Windows 的 bash 里执行。remote-cc 启动前会先在电脑的 shell 里试跑一条命令，失败就停下并显示原因；可以用环境变量 `RCC_SHELL` 指定 bash 的路径。项目目录要在一个盘符下：网络共享（`\\nas\share`）先映射成盘符，WSL 里的项目在 WSL 里运行 remote-cc。
 - 会话结束时，remote-cc 在电脑上启动的命令（包括后台命令）都会被结束，容器里的挂载也会卸载。关闭终端窗口时同样如此。remote-cc 被 `kill -9` 时，电脑上的命令立即结束，容器里的 Claude Code 在 10 分钟后结束。
 - 同一台服务器 10 分钟内再次启动（会话或 `account`、`device` 命令）会复用上一次的 ssh 连接，不用重新握手。Windows 上没有这一项。
 - 电脑上的 stdin 或 stdout 不是终端时（例如 `remote-cc <服务器>-cc -- -p "总结" < notes.txt | jq`），Claude Code 不在伪终端里运行：stdin、stdout、stderr 原样传过去，stdin 的结束也传过去，退出码相同，Ctrl-C 和 `kill` 发出的信号转给它。stdout 的读者提前退出时（如 `| head -1`），Claude Code 的 stdout 也随之关闭，和在本地一样。
@@ -87,7 +87,7 @@ remote-cc claude install                      # 在 remote-cc 的数据目录放
 - **传过去什么**：全部参数、stdin、stdout、stderr、退出码和信号都原样传过去（见上文「会话」），所以 `-p`、`--output-format stream-json`、`--input-format stream-json` 和 SDK 的权限回调、hooks、SDK 自己进程里的 MCP 工具都照常可用。程序为 Claude Code 设置的环境变量（如模型、思考预算、超时，`CLAUDE_CODE_*` 等）也带过去；容器的 Claude 账号就是身份，所以 `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL` 这类凭据和接口地址默认不带，设置 `RCC_FORWARD_AUTH=1` 才带（`--rcb` 时从不带）。挂载的是当前目录所在的 git 仓库顶层（不会是 home 目录），没有仓库时就是当前目录，Claude Code 在当前目录里启动。
 - **电脑上的 localhost**：Claude Code 要连的地址在电脑的 localhost 上时，会话把这个端口转到容器里：`RCC_FORWARD_AUTH=1` 带过去的 `ANTHROPIC_BASE_URL`（例如本地的 API 代理）、`--mcp-config` 里 http 类 MCP 服务器的地址、电脑上 `~/.claude/ide` 里编辑器的锁文件（工作区包含当前目录的，或者运行它的编辑器终端那一个），这样编辑器集成也能用。地址里要写明端口。同一容器里另一个会话已经转发了同一端口时，这个会话换一个端口，并改写上面这些地址。`--rcb` 会话不转发。
 - **只答版本**：`claude --version` 直接问容器，不开会话，结果保留几分钟；`claude update`、`claude install` 这类安装和更新 Claude Code 的命令被拒绝，容器里的 Claude Code 由部署者升级。
-- **对话历史**：对话记录在容器的历史档案里，`--continue`、`--resume` 照常可用。读电脑上 `~/.claude/projects` 的程序（会话列表、用量统计）看不到它们；设置 `RCC_HISTORY_MIRROR=1` 时，每次结束后把这个目录的对话记录复制到电脑上 Claude Code 的 `projects` 目录。
+- **对话历史**：对话记录在容器的历史档案里，`--continue`、`--resume` 照常可用。读电脑上 `~/.claude/projects` 的程序（会话列表、用量统计）看不到它们；设置 `RCC_HISTORY_MIRROR=1` 时，每次结束后把这个目录的对话记录复制到电脑上 Claude Code 的 `projects` 目录；只复制对话，在电脑上接着写过的对话保持原样。
 - **启动时间**：每次调用都是一个新会话。remote-cc 自己约半秒，之后 Claude Code 启动时要经挂载读一百多次项目里的文件，每次一个往返，所以离服务器越远越慢（往返 56 毫秒时约 12 秒）。`-v` 显示过程，对应的环境变量是 `RCC_VERBOSE=1`。
 
 ## Claude 账号

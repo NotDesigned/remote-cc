@@ -49,7 +49,10 @@ func sshfsOptions() string {
 }
 
 // mount is a directory of the computer's, mounted here at the same path:
-// sshfs, talking SFTP over the stream rcc opens for it.
+// sshfs, talking SFTP over the stream rcc opens for it. The mount point, an
+// empty directory outside the session, stays when the session ends: another
+// session may have its own mount there, in a namespace this one does not see,
+// and removing the directory would take that mount away.
 type mount struct {
 	dir    string
 	ready  chan struct{} // closed once it is mounted, or err says why not
@@ -111,29 +114,7 @@ func (d *daemon) mountExtra(st *yamux.Stream) {
 		st.Close()
 		return
 	}
-	d.recordCreated(dir)
 	d.mount(m, st, d.root.inside("sh", "-c", `mkdir -p "$1" && exec sshfs -f -o "$2" ":$1" "$1"`, "sh", dir, sshfsOptions()), func() {})
-}
-
-// recordCreated notes that dir and its missing parents are about to be
-// created, for removeRun.
-func (d *daemon) recordCreated(dir string) {
-	if _, err := os.Stat(dir); err == nil {
-		return
-	}
-	first := dir
-	for {
-		parent := filepath.Dir(first)
-		if _, err := os.Stat(parent); err == nil || parent == first {
-			break
-		}
-		first = parent
-	}
-	f, err := os.OpenFile(filepath.Join(d.cfg.Run, "created-extra"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err == nil {
-		fmt.Fprintf(f, "%s\t%s\n", dir, first)
-		f.Close()
-	}
 }
 
 // mount runs cmd, which becomes sshfs, on st and settles m: mounted once the
@@ -191,31 +172,6 @@ func (d *daemon) mounted() error {
 		}
 	}
 	return nil
-}
-
-// removeRun removes the directories created for the mount points (recorded
-// in RUN/created and RUN/created-extra) and RUN itself.
-func removeRun(run, root string) {
-	if b, err := os.ReadFile(filepath.Join(run, "created")); err == nil && root != "" {
-		removeUpTo(root, strings.TrimSpace(string(b)))
-	}
-	if b, err := os.ReadFile(filepath.Join(run, "created-extra")); err == nil {
-		for _, l := range strings.Split(string(b), "\n") {
-			if dir, first, ok := strings.Cut(l, "\t"); ok {
-				removeUpTo(dir, first)
-			}
-		}
-	}
-	os.RemoveAll(run)
-}
-
-// removeUpTo removes the empty directory dir and its parents up to first.
-func removeUpTo(dir, first string) {
-	for p := dir; ; p = filepath.Dir(p) {
-		if os.Remove(p) != nil || p == first || p == "/" {
-			break
-		}
-	}
 }
 
 // limitedBuffer keeps the first 8 KiB written (sshfs' error messages).

@@ -48,8 +48,9 @@ type Conn struct {
 	T   Target
 	tmp string // private temp dir; also holds the control socket
 	ctl string // ControlPath, "" without multiplexing
-	// masterUp: a shared connection was up at Open (it may still be dead).
-	masterUp bool
+	// unproven: a shared connection was up at Open, and nothing has come
+	// over it since: it may be dead (proveMaster).
+	unproven bool
 }
 
 // Open prepares a Conn. Close it to end the multiplexed master connection.
@@ -62,7 +63,7 @@ func Open(t Target) (*Conn, error) {
 	procjob.RemoveDirOnExit(tmp)
 	c := &Conn{T: t, tmp: tmp}
 	if runtime.GOOS != "windows" { // Windows OpenSSH has no multiplexing
-		c.ctl, c.masterUp = controlPath(t)
+		c.ctl, c.unproven = controlPath(t)
 		if c.ctl == "" { // no usable shared path: this run's own connection
 			c.ctl = filepath.Join(tmp, "c")
 		}
@@ -83,7 +84,9 @@ func (c *Conn) Logf(f string, a ...any) {
 	}
 }
 
+// args are the arguments of an ssh call, up to the destination.
 func (c *Conn) args(tty bool, opts []string) []string {
+	c.proveMaster()
 	args := append([]string{}, c.T.Args...)
 	if c.ctl != "" {
 		args = append(args, "-o", "ControlMaster=auto", "-o", "ControlPath="+c.ctl,

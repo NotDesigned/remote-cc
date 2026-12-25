@@ -11,14 +11,15 @@ import (
 // promptInfo is what the appended system prompt states. Everything in it is
 // fixed for one machine, project and account, so the prompt cache stays warm.
 type promptInfo struct {
-	GOOS, Arch string // the user's computer
-	OS         string // its description, e.g. "macOS 15.1"
-	Host       string // its hostname
-	Shell      string // the shell commands run in there
-	LocalHome  string // its home directory (native form)
-	Dir        string // the project directory, as mounted on the server
-	ConfigDir  string // the server's config dir Claude Code reads (CLAUDE_CONFIG_DIR)
-	ServerHome string // the server's home directory
+	GOOS, Arch string   // the user's computer
+	OS         string   // its description, e.g. "macOS 15.1"
+	Host       string   // its hostname
+	Shell      string   // the shell commands run in there
+	LocalHome  string   // its home directory (native form)
+	Dir        string   // the project directory, as mounted on the server
+	Extra      []string // more of the user's directories mounted there (--add-dir)
+	ConfigDir  string   // the server's config dir Claude Code reads (CLAUDE_CONFIG_DIR)
+	ServerHome string   // the server's home directory
 	// HomeShadowed: the session's ~/.claude on the server shows ConfigDir
 	// (the session daemon's mount; see shadowHome).
 	HomeShadowed bool
@@ -36,8 +37,12 @@ func systemPrompt(p promptInfo) string {
 		"Use that system's commands and path conventions; the platform and OS in your environment information describe the server. "+
 		"Network access from Bash (curl, git, package managers) uses the user's computer and network.\n",
 		p.OS, p.Arch, p.Host, shellName(p.GOOS, p.Shell))
-	fmt.Fprintf(&b, "- %s is the user's project directory, mounted on the server at the same path: Read, Edit, Write, Glob and Grep "+
-		"inside it act on the user's files. Outside it, file tools act on the server's files; use Bash for other places on the user's computer.\n", p.Dir)
+	also, it := "", "it"
+	if len(p.Extra) > 0 {
+		also, it = " together with "+strings.Join(p.Extra, ", "), "them"
+	}
+	fmt.Fprintf(&b, "- %s is the user's project directory, mounted on the server at the same path%s: Read, Edit, Write, Glob and Grep "+
+		"inside %s act on the user's files. Outside %[3]s, file tools act on the server's files; use Bash for other places on the user's computer.\n", p.Dir, also, it)
 	fmt.Fprintf(&b, "- User-level configuration (settings.json, CLAUDE.md, skills, agents, commands, output-styles) is read from %s on the server%s. "+
 		"Change it there with the file tools, not with Bash: the user's computer's own %s is not read in this session.\n",
 		p.ConfigDir, configWhere(p), localClaudeDir(p))
@@ -129,8 +134,9 @@ var subcommands = map[string]bool{
 // withSystemPrompt adds our prompt to the claude arguments, with or without
 // -p/--print. Claude Code keeps only the last --append-system-prompt, so a
 // user-supplied one is merged after ours. With --append-system-prompt-file
-// or a subcommand (remote-control, mcp, …) the arguments are left alone, and
-// the session gets the prompt as notes instead (session/mount.sh).
+// (a file on the server: startScripts adds ours to one from here) or a
+// subcommand (remote-control, mcp, …) the arguments are left alone, and the
+// session gets the prompt as notes instead (session/mount.sh).
 // Everything after "--" is claude's positional arguments, never an option.
 func withSystemPrompt(args []string, prompt string) ([]string, bool) {
 	if len(args) > 0 && subcommands[args[0]] {
