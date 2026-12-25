@@ -3,6 +3,7 @@
 package client
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"remote-cc/internal/rcb"
 	"remote-cc/internal/shimcmd"
 )
 
@@ -299,6 +301,41 @@ echo "$* as ${CLAUDE_CONFIG_DIR##*/}"`)
 	var doc strings.Builder
 	if code, err := Doctor(cfg, &doc); code != 0 || err != nil || !strings.Contains(doc.String(), "none.sh is a path on the server") {
 		t.Errorf("doctor: %d %v\n%s", code, err, doc.String())
+	}
+}
+
+// The grant for the profile's node reaches the account commands' claude, and
+// never stands in the arguments of ssh, which every user of this computer can
+// read.
+func TestAccountGrantNotOnCommandLine(t *testing.T) {
+	cfg, home := fakeServer(t, "")
+	bin := filepath.Join(filepath.Dir(home), "bin")
+	os.WriteFile(filepath.Join(bin, "unshare"), []byte("#!/bin/sh\necho \"grant $RCC_EGRESS_GRANT\"\n"), 0o755)
+	args := filepath.Join(t.TempDir(), "args")
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(ssh, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+args+"'\nexec '"+cfg.SSH+"' \"$@\"\n"), 0o755)
+	cfg.SSH, cfg.Account = ssh, ""
+	cfg.RCB = &rcb.Profile{ID: "p-1", Name: "Work", Email: "me@example.com", Node: &rcb.Node{ID: "n", Name: "LA"},
+		Exit: &rcb.Exit{IP: "203.0.113.7", TimeZone: "UTC"}}
+	cfg.RCBLink, _ = fakeRCB(t, "203.0.113.7")
+	for i, action := range []string{"status", "logout", "setup-token", "login"} {
+		out, errOut, code, err := captured(t, "", func() (int, error) { return Account(cfg, action, nil) })
+		if want := fmt.Sprintf("grant g%d\n", i+1); out != want || code != 0 || err != nil {
+			t.Errorf("%s: code %d, %v, stdout %q, want %q\n%s", action, code, err, out, want, errOut)
+		}
+	}
+	b, _ := os.ReadFile(args)
+	scripts := regexp.MustCompile(`printf %s ([A-Za-z0-9+/=]+) `).FindAllStringSubmatch(string(b), -1)
+	if len(scripts) == 0 {
+		t.Fatalf("no scripts in ssh's arguments: %.300s", b)
+	}
+	for _, m := range scripts {
+		if script, _ := base64.StdEncoding.DecodeString(m[1]); regexp.MustCompile(`'g[0-9]'`).Match(script) {
+			t.Errorf("a grant in ssh's arguments: %s", regexp.MustCompile(`(?m)^RCB_GRANT.*$`).Find(script))
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(home, ".cache/rcc/grant.*")); len(left) != 0 {
+		t.Errorf("left on the server: %q", left)
 	}
 }
 

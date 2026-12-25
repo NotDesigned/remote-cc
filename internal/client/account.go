@@ -123,7 +123,11 @@ func Account(cfg Config, action string, args []string) (int, error) {
 			return run(base + script)
 		}
 		return s.rcbRun(func(grant string) (int, error) {
-			return run(base + remote.Vars("SHIM", shim, "RCB_GRANT", grant) + rcbVars(p, false) + script)
+			take, err := s.leaveGrant(grant)
+			if err != nil {
+				return 1, err
+			}
+			return run(base + take + remote.Vars("SHIM", shim) + rcbVars(p, false) + script)
 		})
 	}
 	interactive := func(script string) (int, error) {
@@ -232,6 +236,22 @@ func (s *session) installShim() (string, error) {
 	return s.shimPath(sha), nil
 }
 
+// leaveGrant leaves a grant in a file on the server, over ssh's stdin, and
+// returns the line of a script that takes it from there (RCB_GRANT). In a
+// script itself it would stand on ssh's command line, for every user of this
+// computer to read. (A session's script goes over stdin as a whole, see
+// startPipe; claude's sign-in needs a terminal there.)
+func (s *session) leaveGrant(grant string) (take string, err error) {
+	c := s.conn.Script(false, nil, remote.Vars("CACHE", s.cacheDir())+`umask 077; f=$(mktemp "$CACHE/grant.XXXXXX") && cat > "$f" && echo "$f"`)
+	c.Stdin, c.Stderr = strings.NewReader(grant), os.Stderr
+	out, err := c.Output()
+	if err != nil {
+		return "", fmt.Errorf("handing the profile's grant to the server: %w", err)
+	}
+	f := remote.Quote(strings.TrimSpace(string(out)))
+	return "RCB_GRANT=$(cat " + f + "; rm -f " + f + ")\n", nil
+}
+
 // checkEmail warns when the new login is not the profile's Claude account.
 // The sign-in may have taken longer than the login's grant lasts, so the
 // check gets a fresh one.
@@ -244,7 +264,12 @@ func (s *session) checkEmail(base, shim, want string) {
 		unchecked(err)
 		return
 	}
-	c := s.conn.Script(false, nil, base+remote.Vars("SHIM", shim, "RCB_GRANT", grant)+rcbVars(s.cfg.RCB, false)+
+	take, err := s.leaveGrant(grant)
+	if err != nil {
+		unchecked(err)
+		return
+	}
+	c := s.conn.Script(false, nil, base+take+remote.Vars("SHIM", shim)+rcbVars(s.cfg.RCB, false)+
 		remote.SetArgs([]string{"auth", "status", "--json"})+scripts.Client("client/auth.sh"))
 	out, err := c.Output()
 	if err != nil {
