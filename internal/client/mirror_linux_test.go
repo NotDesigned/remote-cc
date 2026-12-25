@@ -25,16 +25,6 @@ func mirrorTest(t *testing.T) (s *session, server, here string) {
 	return &session{conn: conn, ccfg: cfg, cwd: "/p", localCwd: "/p"}, cfg + "/projects/-p", local + "/projects/-p"
 }
 
-func write(t *testing.T, p, s string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func wantFiles(t *testing.T, dir string, want map[string]string) {
 	t.Helper()
 	for name, s := range want {

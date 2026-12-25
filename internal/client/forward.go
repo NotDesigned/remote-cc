@@ -2,13 +2,15 @@ package client
 
 import (
 	"encoding/json"
+	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"remote-cc/internal/pathmap"
 	live "remote-cc/internal/session"
@@ -59,16 +61,19 @@ func mcpLoopbackPorts(cfg []byte) []int {
 
 // ideLocks are the local editors' lock files for a claude started in cwd
 // (here): those whose workspace holds cwd, and the one of the editor whose
-// terminal runs it (CLAUDE_CODE_SSE_PORT). They are rewritten for the
-// server: no pid (Claude Code then checks that the port answers, not that
-// the process runs there), workspace folders in the server's form.
-func ideLocks(cwd string) map[int]json.RawMessage {
+// terminal runs it (CLAUDE_CODE_SSE_PORT), as long as it runs. They are
+// rewritten for the server: no pid (Claude Code then checks that the port
+// answers, not that the process runs there), workspace folders in the
+// server's form. In that form they are compared, too: VS Code writes a
+// Windows drive letter in lower case.
+func ideLocks(goos, cwd string) map[int]json.RawMessage {
 	dir, err := localConfigDir()
 	if err != nil {
 		return nil
 	}
 	paths, _ := filepath.Glob(filepath.Join(dir, "ide", "*.lock"))
 	sse, _ := strconv.Atoi(os.Getenv(live.SSEPortEnv))
+	cwd = pathmap.ToRemote(goos, cwd)
 	locks := map[int]json.RawMessage{}
 	for _, p := range paths {
 		port, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(p), ".lock"))
@@ -91,13 +96,12 @@ func ideLocks(cwd string) map[int]json.RawMessage {
 				if s == "" {
 					continue
 				}
-				if within(cwd, filepath.Clean(s), string(filepath.Separator)) {
-					mine = true
-				}
-				folders = append(folders, pathmap.ToRemote(runtime.GOOS, filepath.Clean(s)))
+				folder := path.Clean(pathmap.ToRemote(goos, s))
+				mine = mine || within(cwd, folder, "/")
+				folders = append(folders, folder)
 			}
 		}
-		if !mine {
+		if !mine || !listening(port) {
 			continue
 		}
 		delete(lock, "pid")
@@ -108,6 +112,18 @@ func ideLocks(cwd string) map[int]json.RawMessage {
 		}
 	}
 	return locks
+}
+
+// listening reports whether a program answers at port here. An editor that
+// crashed leaves its lock file; the server's end of a forwarded port would
+// answer for it.
+func listening(port int) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 // forwards settles the session's forwarded ports: mcp (from --mcp-config),

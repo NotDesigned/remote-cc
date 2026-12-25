@@ -621,7 +621,7 @@ func (s *session) attempt(connect func(first bool) (io.ReadWriteCloser, error)) 
 	var ports []int
 	var ide map[int]json.RawMessage
 	if s.cfg.RCB == nil {
-		ide = ideLocks(s.localCwd)
+		ide = ideLocks(runtime.GOOS, s.localCwd)
 		ports = forwards(env, s.mcpPorts, ide)
 	}
 	code, err := live.Run(live.ClientConfig{

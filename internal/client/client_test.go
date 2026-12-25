@@ -1,7 +1,9 @@
 package client
 
 import (
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,17 @@ import (
 	"remote-cc/internal/pathmap"
 	"remote-cc/internal/scripts"
 )
+
+// write makes the file p with its directories.
+func write(t *testing.T, p, s string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // client/session.sh and the client agree on the "being replaced" mark.
 func TestUpdatingMark(t *testing.T) {
