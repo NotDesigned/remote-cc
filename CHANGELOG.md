@@ -12,7 +12,18 @@
 
 ### 变更
 
-无
+- 修复：同一个项目同时开两个会话时，先开的会话结束后，另一个会话里的项目目录（和 `--add-dir` 的目录）不再消失。以前 Claude 之后写的文件会留在容器里，到不了电脑。容器里的挂载点空目录现在保留。
+- 修复：`RCC_HISTORY_MIRROR=1` 只复制对话记录，不再用容器里的项目记忆（`memory/`）覆盖电脑上的；在电脑上接着写过的对话保持原样。
+- 修复：项目路径含中文等非 ASCII 字符或很长时，`RCC_HISTORY_MIRROR=1` 不再什么都不复制。
+- 修复：几个运行同时结束时，`RCC_HISTORY_MIRROR=1` 的复制不再互相影响，也不再因为另一个会话正在写对话而报失败；每次只传有变化的文件。
+- 修复：在终端里运行的会话中，Claude 执行的命令、hooks 和 stdio MCP 服务器不再忽略 SIGINT（bash 的 `trap … INT`、Python 的 `KeyboardInterrupt` 恢复正常）。
+- 修复：电脑休眠或换网络后，`account`、`device`、`doctor`、`server` 命令和 `claude --version` 不再因为失效的共用 ssh 连接无声等待约 50 秒，4 秒内改用新连接。
+- 安全：`--rcb` 的 `account status`、`login`、`logout`、`setup-token` 不再把会话授权写在 ssh 的命令行里；以前电脑上的其他用户可以用 `ps` 看到它。
+- 修复：`--append-system-prompt-file` 的文件可以超过 128 KiB；`--system-prompt-file`、`--settings`、`--agents`、`--mcp-config` 的文件合计可以超过约 768 KiB。
+- Windows 上项目目录在网络路径（`\\wsl.localhost\…`、`\\nas\…`）时，启动时直接说明不支持和该怎么做，不再只报 `No such file`。
+- 修复：Windows 上在 VS Code 自带终端之外启动时，也能找到打开了这个项目的 VS Code；已经崩溃的编辑器留下的锁文件不再被当成正在运行的编辑器。
+- 修复：用 `--add-dir` 加的目录，现在会告诉 Claude 它们是电脑上的目录，可以直接用文件工具读写。
+- 修复：名字里有中文时，`rcb profiles`、`account list` 等列表的列不再错位。
 
 ### 移除
 
