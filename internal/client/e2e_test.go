@@ -241,6 +241,26 @@ mount -t tmpfs none "$d" && echo "$d" > "$d/file" && exec cat >/dev/null
 	checkClean(t, home)
 }
 
+// Claude is told that the directories added with --add-dir are the user's, as
+// the project is.
+func TestPromptNamesAddedDirectories(t *testing.T) {
+	cfg, _ := fakeServer(t, `printf '%s\n' "$2" | grep "project directory"`)
+	dir, _ := filepath.EvalSymlinks(cfg.Dir)
+	lib, _ := filepath.EvalSymlinks(t.TempDir())
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{nil, dir + " is the user's project directory, mounted on the server at the same path: Read, Edit, Write, Glob and Grep inside it act on the user's files. Outside it, "},
+		{[]string{"--add-dir", lib}, dir + " is the user's project directory, mounted on the server at the same path together with " + lib + ": Read, Edit, Write, Glob and Grep inside them act on the user's files. Outside them, "},
+	} {
+		cfg.ClaudeArgs = c.args
+		if out, _, _ := runCaptured(t, cfg, ""); !strings.HasPrefix(out, "- "+c.want) {
+			t.Errorf("%q: got\n%s\nwant\n%s", c.args, out, c.want)
+		}
+	}
+}
+
 // Files that claude's arguments name may be larger than one argument (128
 // KiB on Linux) or one frame may be; remote-cc's prompt goes before the
 // user's.

@@ -467,7 +467,7 @@ func (s *session) startScripts() (startScripts, error) {
 	claudeArgs, notes := rw.Args, ""
 	if !s.cfg.NoPrompt {
 		p := localPromptInfo(s.agent.Shell())
-		p.Dir, p.ConfigDir, p.ServerHome, p.HomeShadowed = s.remote, s.ccfg, s.facts["home"], homeCfg != ""
+		p.Dir, p.Extra, p.ConfigDir, p.ServerHome, p.HomeShadowed = s.remote, s.extra, s.ccfg, s.facts["home"], homeCfg != ""
 		prompt := systemPrompt(p)
 		var added bool
 		claudeArgs, added = withSystemPrompt(claudeArgs, prompt)
