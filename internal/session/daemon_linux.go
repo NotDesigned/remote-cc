@@ -493,7 +493,7 @@ func (d *daemon) end(reason string) {
 				d.root.signal(syscall.SIGKILL)
 			}
 		}
-		removeRun(d.cfg.Run, d.cfg.Root)
+		os.RemoveAll(d.cfg.Run)
 		close(d.finished)
 	})
 }

@@ -3,6 +3,7 @@
 package client
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -160,6 +161,82 @@ exec cat >/dev/null
 		}
 		checkClean(t, home)
 	}
+}
+
+// Two sessions of one project, whose directories the server does not have. The
+// end of the one that started first takes nothing from the other. With real
+// mounts: this machine's own namespace is the computer, and the server's shows
+// an empty directory where the project is; sshfs' stand-in mounts a tmpfs.
+func TestSessionEndKeepsOthersMounts(t *testing.T) {
+	const inside = "RCC_TEST_IN_NAMESPACE"
+	if os.Getenv(inside) == "" {
+		if err := exec.Command("unshare", "-rm", "true").Run(); err != nil {
+			t.Skipf("no user namespaces here: %v", err)
+		}
+		cmd := exec.Command("unshare", "-rm", os.Args[0], "-test.run", "^"+t.Name()+"$", "-test.v")
+		cmd.Env = append(os.Environ(), inside+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	pc := t.TempDir()
+	cfg, home := fakeServer(t, `
+wait_for() { while [ ! -e "$HOME/$1" ]; do sleep 0.02; done; }
+if [ "$1" = first ]; then : > "$HOME/first-runs"; wait_for second-runs; exit; fi
+: > "$HOME/second-runs"; wait_for first-ended
+cat "`+pc+`/me/proj/file" "`+pc+`/lib/file" > "$HOME/seen" 2>&1`)
+	bin := filepath.Join(filepath.Dir(home), "bin")
+	for _, name := range []string{"unshare", "nsenter", "mountpoint", "mount"} {
+		os.Remove(filepath.Join(bin, name)) // the real ones
+	}
+	os.WriteFile(filepath.Join(bin, "sshfs"), []byte(`#!/bin/sh
+for d; do :; done
+mount -t tmpfs none "$d" && echo "$d" > "$d/file" && exec cat >/dev/null
+`), 0o755)
+	server := exec.Command("unshare", "-m", "sh", "-c", `mount -t tmpfs none "$1" && echo ready && exec sleep 300`, "sh", pc)
+	ready, _ := server.StdoutPipe()
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { server.Process.Kill(); server.Wait() }()
+	io.ReadFull(ready, make([]byte, 6))
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	os.WriteFile(ssh, []byte(fmt.Sprintf("#!/bin/sh\nexec nsenter -t %d -m -- %s \"$@\"\n", server.Process.Pid, cfg.SSH)), 0o755)
+	cfg.SSH, cfg.Dir, cfg.NoPrompt = ssh, filepath.Join(pc, "me", "proj"), true
+	os.MkdirAll(cfg.Dir, 0o755)
+	os.MkdirAll(filepath.Join(pc, "lib"), 0o755)
+
+	run := func(name string) chan error {
+		c, done := cfg, make(chan error, 1)
+		c.ClaudeArgs = []string{name, "--add-dir", filepath.Join(pc, "lib")}
+		go func() { _, err := Run(c); done <- err }()
+		return done
+	}
+	poll := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("no " + what)
+			}
+		}
+	}
+	first := run("first")
+	poll("first session", func() bool { _, err := os.Stat(filepath.Join(home, "first-runs")); return err == nil })
+	second := run("second")
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	poll("end of the first", func() bool { left, _ := filepath.Glob(filepath.Join(home, ".cache/rcc/run/*")); return len(left) == 1 })
+	os.WriteFile(filepath.Join(home, "first-ended"), nil, 0o644)
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	seen, _ := os.ReadFile(filepath.Join(home, "seen"))
+	if want := pc + "/me/proj\n" + pc + "/lib\n"; string(seen) != want {
+		t.Errorf("the second session saw:\n%s\nwant:\n%s", seen, want)
+	}
+	checkClean(t, home)
 }
 
 // Claude's Bash runs on the user's computer, its skills are on the server. A
