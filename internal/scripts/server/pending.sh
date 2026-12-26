@@ -5,6 +5,7 @@
 # container once no session runs in it, and the egress host once no --rcb
 # session runs; it exits when nothing is pending.
 : "${DIR:?}"
+# shellcheck disable=SC2034 # read by lock_server
 LOCK_WAIT=86400   # the update that started it may take long
 load_server
 cd "$DIR" || exit 3
