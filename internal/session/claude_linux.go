@@ -97,7 +97,7 @@ func (d *daemon) terminal(st *yamux.Stream) {
 					p.stdout.Close()
 				}
 			case tHangup:
-				syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP)
+				go d.hangUp(cmd, hangUpWait)
 			case tSignal:
 				var s proto.Signal
 				if json.Unmarshal(f.Payload, &s) == nil {

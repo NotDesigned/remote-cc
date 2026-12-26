@@ -685,6 +685,48 @@ func TestUnansweredAttemptIsTold(t *testing.T) {
 	}
 }
 
+// A closed terminal ends Claude Code: with the time it takes to end by
+// itself, but also when it hangs.
+func TestHangupEndsSession(t *testing.T) {
+	defer func(d time.Duration) { hangUpWait = d }(hangUpWait)
+	hangUpWait = 2 * time.Second
+	for name, c := range map[string]struct {
+		launch string
+		code   int
+	}{
+		"takes a moment": {`trap 'sleep 1; exit 5' HUP; printf 'ready\n'; while :; do sleep 0.1; done`, 5},
+		"hangs":          {`trap '' HUP; printf 'ready\n'; while :; do sleep 0.1; done`, 128 + 9},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, d := newHarness(t, c.launch, time.Minute)
+			stdinR, _ := io.Pipe()
+			hangup := make(chan struct{})
+			res := make(chan [2]any, 1)
+			go func() {
+				code, err := Run(ClientConfig{Token: "tok", Connect: h.connect,
+					Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+					Commands: echo, Stdin: stdinR, Stdout: &h.out, Stderr: io.Discard, Hangup: hangup})
+				res <- [2]any{code, err}
+			}()
+			h.waitOutput("ready")
+			close(hangup)
+			select {
+			case r := <-res:
+				if r[0] != c.code || r[1] != nil {
+					t.Errorf("code %v, err %v; want %d", r[0], r[1], c.code)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("rcc still waits")
+			}
+			select {
+			case <-d.finished:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the session goes on")
+			}
+		})
+	}
+}
+
 // winchScript prints the terminal size whenever it changes.
 const winchScript = `trap 'echo "size=$(stty size)"' WINCH; printf 'ready\n'; while :; do if read a; then printf 'got:%s\n' "$a"; fi; done`
 

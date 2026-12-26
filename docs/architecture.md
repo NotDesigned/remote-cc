@@ -53,7 +53,7 @@ Claude Code 的工具分两类，所以只替换 shell 不够：
 3. **启动会话**：一次 ssh 调用运行 `internal/scripts/client/session.sh`：清理以前留下的运行目录，在 umask 077 下创建 `~/.cache/rcc/run/<id>/`，写入启动脚本，启动守护进程，然后在同一个 ssh 通道上连到它。remote-cc 先发 token（守护进程写进运行目录，不出现在命令行里），再同时开文件流和终端流。
 4. **守护进程**：收到文件流就在私有挂载命名空间里启动 sshfs；挂载点（和 `--add-dir` 的目录）就绪后，在伪终端里运行启动脚本（`launch.sh`），它设置 `CLAUDE_CODE_SHELL_PREFIX` 等变量，进入 Claude Code 的工作目录（默认是项目目录）后 `exec claude`。`--` 之后的参数交给 claude，其中写着电脑上的文件的，先由 remote-cc 读出来，守护进程写进运行目录，参数改为指向这份（`internal/client/args.go`）。电脑的终端切到 raw 模式，按键和窗口尺寸经终端流传过去，`TERM` 和 locale 变量也一起带过去。
 5. **没有终端时**：电脑上的 stdin 或 stdout 不是终端时，守护进程不开伪终端，claude 的 stdin、stdout、stderr 是三条管道，分别对应终端流上不同的帧：字节原样传递，stdout 和 stderr 分开，电脑上 stdin 的结束会关闭 claude 的 stdin；电脑上的 stdin 是终端时，claude 的 stdin 是 `/dev/null`（不然它会一直等 stdin 结束）。SIGINT、SIGTERM、SIGHUP 原样发给 claude 的进程组，断线期间收到时放弃重连。电脑上的 stdout 写不进去时（读者已退出），守护进程关闭 claude 的 stdout，claude 收到和本地一样的错误。claude 退出后，守护进程把管道里剩下的输出发完再发退出码（后台子进程占着管道却不写时，最多等 1 秒）。
-6. **结束**：claude 退出后，守护进程把退出码发给 remote-cc，等它确认后结束 sshfs，删除运行目录；挂载点是容器里的空目录，留着不删，因为在这里删除会卸掉同一项目另一个会话的挂载；remote-cc 收到退出码就不再另外执行清理脚本。有终端时，remote-cc 收到 SIGTERM、SIGHUP 时让守护进程给 claude 发 SIGHUP，再走同一条路径。
+6. **结束**：claude 退出后，守护进程把退出码发给 remote-cc，等它确认后结束 sshfs，删除运行目录；挂载点是容器里的空目录，留着不删，因为在这里删除会卸掉同一项目另一个会话的挂载；remote-cc 收到退出码就不再另外执行清理脚本。有终端时，remote-cc 收到 SIGTERM、SIGHUP 时让守护进程给 claude 发 SIGHUP，再走同一条路径；70 秒后 claude 还没退出（它的 SessionEnd hooks 最多可以运行 60 秒），就强制结束它。
 
 容器里的脚本统一以 base64 交给 `sh -c` 执行，不依赖登录 shell 是 bash、zsh 还是 fish。shim 按内容寻址存放在 `~/.cache/rcc/shims/<sha256>/`，不同版本的 remote-cc 不会互相覆盖，30 天没用过的版本会被清理（`internal/scripts/client/session.sh`）。
 
