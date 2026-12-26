@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -207,19 +208,20 @@ func Run(cfg ClientConfig) (int, error) {
 		Ports: cfg.Ports, IDE: cfg.IDE}); err != nil {
 		return 1, err
 	}
+	out := newOutbox(pc, ended)
 	go cfg.Commands(daemonStreams(mux, cfg.Ports, cfg.Logf))
 
 	if cfg.Terminal != nil && !cfg.Pipe {
 		if restore, err := cfg.Terminal.MakeRaw(); err == nil {
 			defer restore()
 		}
-		go cfg.Terminal.WatchSize(ended, func(s Size) { pc.WriteJSON(tResize, s) })
+		go cfg.Terminal.WatchSize(ended, func(s Size) { out.sendJSON(tResize, s) })
 	}
 
 	gate := newCtrlC()
 	switch {
 	case !cfg.Pipe:
-		go forwardKeys(cfg.Stdin, pc, gate)
+		go forwardKeys(cfg.Stdin, out, gate)
 	case !cfg.NoStdin:
 		go forwardStdin(cfg.Stdin, pc)
 	}
@@ -230,7 +232,7 @@ func Run(cfg ClientConfig) (int, error) {
 	// line of the screen: Claude Code draws its interface again.
 	redrawAfterStatus := func() {
 		if status.end() {
-			pc.Write(tRedraw, nil)
+			out.send(tRedraw, nil)
 		}
 	}
 	// A new connection tried alongside a quiet one (see QuietAfter).
@@ -294,10 +296,10 @@ func Run(cfg ClientConfig) (int, error) {
 			return r.code, r.err
 		case <-hangup:
 			hangup = nil
-			pc.Write(tHangup, nil)
+			out.send(tHangup, nil)
 		case name := <-cfg.Signals:
 			cfg.Logf("signal %s for Claude Code", name)
-			pc.WriteJSON(tSignal, proto.Signal{Name: name})
+			out.sendJSON(tSignal, proto.Signal{Name: name})
 		case <-done:
 			gate.lost()
 			cfg.Logf("connection lost: %v", link.LastError())
@@ -332,7 +334,7 @@ func newCtrlC() *ctrlC { return &ctrlC{abort: make(chan struct{}, 1)} }
 func (g *ctrlC) swallow(p []byte) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	giveUp := g.disconnected && bytes.IndexByte(p, 3) >= 0
+	giveUp := g.disconnected && isCtrlC(p)
 	if giveUp {
 		select {
 		case g.abort <- struct{}{}:
@@ -341,6 +343,15 @@ func (g *ctrlC) swallow(p []byte) bool {
 	}
 	return giveUp
 }
+
+// extCtrlC is Ctrl-C as a terminal sends it once Claude Code has turned on
+// extended keys: CSI 99;5u (kitty's protocol) or CSI 27;5;99~ (xterm's
+// modifyOtherKeys). In the first, the key's code may be followed by others: a
+// layout without a c has that of the c key of a US keyboard as the third. 5 is
+// Ctrl alone, the rest with Caps Lock and Num Lock. :3 would be the release.
+var extCtrlC = regexp.MustCompile(`\x1b\[(?:(?:99(?::\d*)*|(?:[2-9]\d\d|\d{4,}):\d*:99);(?:5|69|133|197)(?::[12])?(?:;[\d:]*)?u|27;(?:5|69|133|197);99~)`)
+
+func isCtrlC(p []byte) bool { return bytes.IndexByte(p, 3) >= 0 || extCtrlC.Match(p) }
 
 // lost: the connection is down, before reconnecting.
 func (g *ctrlC) lost() {
@@ -363,11 +374,11 @@ func (g *ctrlC) reconnected() {
 
 // forwardKeys sends the keyboard to Claude Code, but for a Ctrl-C during an
 // outage (see ctrlC).
-func forwardKeys(stdin io.Reader, pc *proto.Conn, g *ctrlC) {
+func forwardKeys(stdin io.Reader, out *outbox, g *ctrlC) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := stdin.Read(buf)
-		if n > 0 && !g.swallow(buf[:n]) && pc.Write(tData, buf[:n]) != nil {
+		if n > 0 && !g.swallow(buf[:n]) && !out.send(tData, buf[:n]) {
 			return
 		}
 		if err != nil {
