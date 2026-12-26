@@ -77,7 +77,8 @@ type Options struct {
 	// Default 20s.
 	AnswerWait time.Duration
 	// MaxUnacked is how many written bytes may wait for an acknowledgement
-	// before Write blocks (also the receive buffer limit). Default 8 MiB.
+	// before Write blocks (also the receive buffer limit), and the most that
+	// is under way on a fast link (see pace). Default 8 MiB.
 	MaxUnacked int
 }
 
@@ -134,6 +135,7 @@ func New(opt Options) *Conn {
 type attachment struct {
 	tr       io.ReadWriteCloser
 	sentTo   uint64 // stream offset written on this transport so far
+	pace     pace
 	ackSent  uint64
 	ackDue   time.Time // when a lone ack is due, if recvd > ackSent
 	pingNow  bool      // send a probe ping at once
@@ -208,7 +210,9 @@ func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 	c.buf.drop(int(peer - c.acked))
 	c.acked = peer
 	now := c.now()
-	a := &attachment{tr: tr, sentTo: peer, ackSent: recvd, lastSend: now, lastRecv: now, done: make(chan struct{})}
+	// The ping it starts with measures the round trip (pace).
+	a := &attachment{tr: tr, sentTo: peer, pace: pace{window: newWindow}, pingNow: true,
+		ackSent: recvd, lastSend: now, lastRecv: now, done: make(chan struct{})}
 	c.cur = a
 	c.cond.Broadcast()
 	a.wg.Add(3)
@@ -302,9 +306,10 @@ func (c *Conn) reader(a *attachment, br *bufio.Reader) {
 			c.recvd += uint64(len(p))
 		case fAck:
 			if len(p) == 8 {
-				if n := binary.BigEndian.Uint64(p); n > c.acked && n <= c.written {
+				if n := binary.BigEndian.Uint64(p); n >= c.acked && n <= c.written {
 					c.buf.drop(int(n - c.acked))
 					c.acked = n
+					a.pace.acked(n, a.lastRecv, c.opt.MaxUnacked)
 				}
 			}
 		case fPing:
@@ -340,12 +345,16 @@ func (c *Conn) writer(a *attachment) {
 				return
 			}
 			now := c.now()
-			if a.sentTo < c.written {
+			if a.sentTo < c.written && a.sentTo-c.acked < a.pace.window {
 				start := a.sentTo - c.acked
 				end := min(start+maxChunk, uint64(c.buf.len()))
 				chunk = append(chunk[:0], c.buf.bytes()[start:end]...)
 				data = chunk
 				a.sentTo += uint64(len(data))
+				if a.pace.sent(a.sentTo, c.acked, now) {
+					a.pingNow = true
+				}
+				c.cond.Broadcast() // room for Write
 			}
 			// Acks ride along with data, else wait (see ackDelay).
 			if a.ackNow || c.recvd != a.ackSent && (data != nil || !now.Before(a.ackDue) || c.recvd-a.ackSent >= ackBytes) {
@@ -356,6 +365,9 @@ func (c *Conn) writer(a *attachment) {
 				ping, probe, a.pingNow = true, true, false
 			} else if now.Sub(a.lastSend) >= c.opt.PingEvery {
 				ping = true
+			}
+			if ping && a.pace.ping(a.sentTo, c.acked, now) {
+				probe = true
 			}
 			if data != nil || ack || ping {
 				a.lastSend = now
@@ -494,13 +506,14 @@ func (c *Conn) Read(p []byte) (int, error) {
 }
 
 // Write queues p for the other side. It blocks while MaxUnacked bytes are
-// waiting for an acknowledgement (e.g. while no transport is attached).
+// waiting for an acknowledgement (e.g. while no transport is attached), or
+// maxUnsent for their turn on the transport.
 func (c *Conn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := 0
 	for len(p) > 0 {
-		for !c.closed && c.buf.len() >= c.opt.MaxUnacked {
+		for !c.closed && (c.buf.len() >= c.opt.MaxUnacked || c.cur != nil && c.written-c.cur.sentTo >= maxUnsent) {
 			c.cond.Wait()
 		}
 		if c.closed {
