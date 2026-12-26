@@ -73,7 +73,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 1. 把命令串、cwd 和 Claude 为命令设置的变量（`CLAUDE*`、`TERM` 等）发给电脑，还有 shim 的环境比它的父进程启动时多出或改动的变量：Claude Code 经前缀直接启动 stdio MCP 服务器时，父进程就是 Claude Code，这就是服务器配置里的 `env`；在 shell 下（Bash、hooks）几乎没有。容器的 PATH、HOME 不带过去；登录凭据（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY` 等，`internal/shim/shim.go` 的 `secretEnv`）任何会话都不带过去。
 2. 改写命令：去掉加载容器 shell 快照的那一句（电脑上用自己的环境）；Claude 用来追踪 cwd 的 `pwd -P >| <文件>` 改为在电脑上记录，执行完由 shim 写回容器里的原路径。因为是同路径挂载，电脑上的 cwd 在容器里同样有效。
-3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），命令还在运行时 shim 断开，电脑上就结束整个进程组；命令正常结束后，它留在后台的进程（`&`）保留到会话结束（Windows 除外）。命令失败、又写了只在容器里才有的配置目录路径时，shim 在 stderr 末尾加一行，说明这个文件在服务器上、要用 Read 打开。
+3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），命令还在运行时 shim 断开，电脑上就结束整个进程组；输出全部送到之后才发退出码，线路再慢也不截断。命令正常结束后，它留在后台的进程（`&`）保留到会话结束（Windows 除外）；它之后的输出由电脑读走并丢弃，不会让它因为没有读者而退出。命令失败、又写了只在容器里才有的配置目录路径时，shim 在 stderr 末尾加一行，说明这个文件在服务器上、要用 Read 打开。
 
 4. 让 Claude Code 自带的 rm 检查（拒绝删除主目录、系统目录等）在电脑上起作用：它是容器里的一个脚本，随会话的第一条命令发到电脑，存在这个会话的临时目录里，保护的主目录换成电脑上的。Windows 上没有这一项。
 

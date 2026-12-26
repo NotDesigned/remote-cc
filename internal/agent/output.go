@@ -45,7 +45,8 @@ func (o *output) read(r *os.File, w io.Writer) {
 		select {
 		case o.chunks <- chunk{w, bufs[i][:n], err != nil}:
 		case <-o.over:
-			return
+			// The rest is a background job's, and goes nowhere. It is still
+			// read: a pipe closed here would end the job when it next prints.
 		}
 		if err != nil {
 			return

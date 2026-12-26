@@ -170,6 +170,32 @@ func TestBackgroundJobOutlivesCommand(t *testing.T) {
 	}
 }
 
+// So does one that prints: nobody reads that any more, but it is no reason for
+// the job to end. The command itself does not wait for it, however much or
+// often it prints.
+func TestBackgroundJobGoesOnPrinting(t *testing.T) {
+	addr := startAgent(t)
+	for name, job := range map[string]string{
+		"now and then": `for i in 1 2 3 4 5 6 7 8; do sleep 0.5; echo tick $i; echo tick $i >&2; done`,
+		"all the time": `i=0; while [ $i -lt 200000 ]; do echo $i and some more to fill the pipe; i=$((i+1)); done; sleep 3`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			local, rdir := remoteDir(t)
+			start := time.Now()
+			r := call(t, addr, proto.Start{Cmd: `echo first; (` + job + `; echo done > late) &`, Cwd: rdir})
+			if r.failure != "" || r.exit.Code != 0 || !strings.HasPrefix(r.out, "first\n") {
+				t.Fatalf("failure=%q exit=%+v stderr=%q", r.failure, r.exit, r.errOut)
+			}
+			if _, err := os.Stat(filepath.Join(local, "late")); err == nil {
+				t.Errorf("the command waited %v for its background job", time.Since(start))
+			}
+			if !appears(filepath.Join(local, "late"), 30*time.Second) {
+				t.Fatal("the background job ended when it printed after its command")
+			}
+		})
+	}
+}
+
 // What a command printed arrives whole, also when the link is stalled as the
 // command ends.
 func TestOutputWholeOnStalledLink(t *testing.T) {
