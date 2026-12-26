@@ -57,7 +57,7 @@ fi
 echo "before=$(claude_version "rcc-$first")"
 gw_new=$(printf '%s' "$COMPOSE_GW_B64" | base64 -d); user_new=$(printf '%s' "$COMPOSE_USER_B64" | base64 -d)
 gw_changed=0
-{ [ ! -f update-pending ] && [ "$(docker inspect -f '{{.Image}}' "$GW" 2>/dev/null)" = "$latest" ] && [ "$gw_new" = "$(cat compose.yml)" ]; } || gw_changed=1
+{ [ ! -f update-pending ] && running "$GW" && [ "$(docker inspect -f '{{.Image}}' "$GW" 2>/dev/null)" = "$latest" ] && [ "$gw_new" = "$(cat compose.yml)" ]; } || gw_changed=1
 changed=""
 for n in $users; do
   user_current "$n" "$user_new" "$latest" || changed="$changed $n"
@@ -78,7 +78,7 @@ ids0=$(ids)
 if [ "$gw_changed" = 1 ]; then
   mark_pending .
   printf '%s\n' "$gw_new" | replace_file "$DIR/compose.yml"
-  docker compose up -d >&2
+  docker compose up -d --force-recreate >&2
   rm -f update-pending
   echo "gateway=updated"
 fi

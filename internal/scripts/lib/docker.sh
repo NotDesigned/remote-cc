@@ -252,8 +252,9 @@ replace_file() {
 # planted there (mv -T: also one to a directory) instead of following it.
 set_users() { replace_file "$DATA/gateway/etc/users" "$DATA"; }
 
-# running CONTAINER: whether it is running.
-running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
+# running CONTAINER: whether it is running. Docker also calls one that ends
+# again and again "running" while it waits to start it once more.
+running() { [ "$(docker inspect -f '{{.State.Running}} {{.State.Restarting}}' "$1" 2>/dev/null)" = "true false" ]; }
 
 # compose_project CONTAINER: its compose project ("" when it has none or does
 # not exist; never fails, so a missing container is no error under set -e).

@@ -12,7 +12,8 @@ import (
 )
 
 // fakeDocker answers the docker calls of the server scripts from files in
-// $FAKE/c/<container>/<field> and $FAKE/img/<image>, and logs every
+// $FAKE/c/<container>/<field> and $FAKE/img/<image> (running is true, false
+// or looping: a container that ends again and again), and logs every
 // "compose up" with its directory to $FAKE/compose.log. While
 // $FAKE/compose-fails exists, compose fails with status 7 in every directory
 // whose path contains that file's text. $FAKE/c/<container>/evil is run
@@ -32,7 +33,8 @@ inspect)
     "") echo '[]' ;;
     *working_dir*) cat "$st/$c/wd" 2>/dev/null || true ;;
     *compose.project*) cat "$st/$c/project" 2>/dev/null || true ;;
-    *State.Running*) cat "$st/$c/running" 2>/dev/null || echo true ;;
+    "{{.State.Running}}") if [ "$(cat "$st/$c/running" 2>/dev/null)" = false ]; then echo false; else echo true; fi ;;
+    *State.Running*State.Restarting*) case "$(cat "$st/$c/running" 2>/dev/null)" in false) echo false false ;; looping) echo true true ;; *) echo true false ;; esac ;;
     *Mounts*) cat "$st/$c/egress" 2>/dev/null || true ;;
     "{{.Image}}") cat "$st/$c/image" ;;
     "{{.Id}}") echo "id-$c" ;;
@@ -50,7 +52,7 @@ top)
 exec)
   shift; in=""; [ "$1" = -i ] && { in=1; shift; }
   c=$1; shift
-  [ "$(cat "$st/$c/running" 2>/dev/null || echo true)" = true ] || { echo "fake: $c is not running" >&2; exit 1; }
+  case "$(cat "$st/$c/running" 2>/dev/null)" in false|looping) echo "fake: $c is not running" >&2; exit 1 ;; esac
   echo "$c $*" >> "$FAKE/exec.log"
   case "$1" in
   claude) echo 2.0.0 ;;

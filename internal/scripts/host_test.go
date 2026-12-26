@@ -140,6 +140,23 @@ func TestFailedRecreateIsRetried(t *testing.T) {
 	}
 }
 
+// A container that ends again and again, which Docker reports as running: the
+// gateway is not up to date, and a user's is not busy.
+func TestUpdateReplacesLoopingContainers(t *testing.T) {
+	h := newFakeHost(t, "alice")
+	h.container("gw", map[string]string{"running": "looping"})
+	if out, err := h.run("server/update.sh", "", updateParams()...); err != nil || !strings.Contains(out, "gateway=updated") ||
+		!strings.Contains(h.composeLog(), h.dir+" compose up -d --force-recreate") {
+		t.Errorf("gateway: %v %q / %q", err, out, h.composeLog())
+	}
+	h.container("gw", map[string]string{"running": "true"})
+	h.container("rcc-alice", map[string]string{"running": "looping"})
+	newImage(h)
+	if out, err := h.run("server/update.sh", "", updateParams()...); err != nil || !strings.Contains(out, "updated=alice\n") {
+		t.Errorf("user: %v %q", err, out)
+	}
+}
+
 // server egress with a new token whose recreate failed: the container still
 // runs with the old token, so running it again must recreate it.
 func TestEgressTokenAfterFailedRecreate(t *testing.T) {
