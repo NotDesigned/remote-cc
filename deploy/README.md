@@ -41,7 +41,7 @@ remote-cc server setup --install-docker ubuntu@<服务器>  # 全新的机器，
 
 ## 用户名
 
-服务器用户名只能用小写字母、数字和 `-`，以小写字母开头，最长 31 个字符（`internal/sshconf/sshconf.go` 的 `userRe`，网关的 `deploy/rcc-gateway-sync` 用同一条规则）。
+服务器用户名只能用小写字母、数字和 `-`，以小写字母开头，最长 31 个字符，不能是 `root`（`internal/sshconf/sshconf.go` 的 `userRe`，网关的 `deploy/rcc-gateway-sync` 用同一条规则）。
 
 - 每个服务器用户对应容器 `rcc-<用户名>`、网关上的同名账号，以及 `<数据目录>/users/<用户名>` 等目录（见下文「目录」）。
 - 宿主机上已经有一个叫 `rcc-<用户名>` 的容器、而它不属于这个 remote-cc 实例时，remote-cc 拒绝创建这个用户，也不会改动那个容器。换一个名字即可。

@@ -74,7 +74,7 @@ func TestHungContainer(t *testing.T) {
 // The scripts accept exactly the user names the CLI does.
 func TestValidName(t *testing.T) {
 	for _, name := range []string{"a", "alice-2", strings.Repeat("a", 31), strings.Repeat("a", 32), "", "Alice",
-		"2a", "-a", "a_b", "a b", "../x", "alice\n../../etc", "x\n", "é"} {
+		"root", "staff", "2a", "-a", "a_b", "a b", "../x", "alice\n../../etc", "x\n", "é"} {
 		want := sshconf.ValidUser(name) == nil
 		cmd := exec.Command("sh", "-c", "docker() { :; }\n"+Get("lib/docker.sh")+"\nvalid_name \"$1\"", "sh", name)
 		if got := cmd.Run() == nil; got != want {

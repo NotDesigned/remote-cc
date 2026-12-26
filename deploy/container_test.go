@@ -85,8 +85,18 @@ func newGateway(t *testing.T, users string) *container {
 	c.write("etc/passwd", "root:*:0:0:root:/root:/bin/bash\ngames:*:5:60:games:/usr/games:/usr/sbin/nologin\n")
 	c.write("bin/id", "#!/bin/sh\ngrep \"^$1:\" "+c.dir+"/etc/passwd\n")
 	c.write("bin/getent", "#!/bin/sh\n[ $# = 2 ] || exec cat "+c.dir+"/etc/passwd\ngrep \"^$2:\" "+c.dir+"/etc/passwd\n")
-	c.write("bin/useradd", "#!/bin/sh\nfor name; do :; done\necho \"$name:*:2000:65534::/:/bin/sh\" >> "+c.dir+"/etc/passwd\n")
-	c.write("bin/usermod", "#!/bin/sh\n")
+	c.write("etc/group", "root:x:0:\nstaff:x:50:\ngames:x:60:\nnogroup:x:65534:\n")
+	c.write("bin/useradd", `#!/bin/sh
+for name; do :; done
+case " $* " in
+*" -g "*) ;;
+*) if grep -q "^$name:" `+c.dir+`/etc/group; then
+     echo "useradd: group $name exists - if you want to add this user to that group, use -g." >&2; exit 9
+   fi ;;
+esac
+echo "$name:*:2000:65534::/:/bin/sh" >> `+c.dir+`/etc/passwd
+`)
+	c.write("bin/usermod", "#!/bin/sh\nfor name; do :; done\n[ $name != root ] || { echo 'usermod: user root is currently used by process 1' >&2; exit 8; }\n")
 	c.write("bin/sshd", "#!/bin/sh\n[ \"$1\" = -t ] || echo started > "+c.dir+"/sshd\n")
 	sync, _ := os.ReadFile("rcc-gateway-sync")
 	c.write("bin/rcc-gateway-sync", c.inside(string(sync)))
@@ -121,6 +131,22 @@ func TestGatewayStartsAfterUncleanStop(t *testing.T) {
 	other.Process.Signal(syscall.SIGTERM)
 	if err := other.Wait(); !ok || err.Error() != "signal: terminated" {
 		t.Errorf("a pid that is somebody else's now: %v, sshd started %v: %s", err, ok, out)
+	}
+}
+
+// A name that Debian's accounts and groups have too must not cost the other
+// users their gateway.
+func TestGatewayAccounts(t *testing.T) {
+	c := newGateway(t, "alice\nstaff\nroot\ngames\nbob\n")
+	out, ok := c.start()
+	rules := c.read("etc/ssh/sshd_gateway_users.conf")
+	for _, u := range []string{"alice", "staff", "games", "bob"} {
+		if !strings.Contains(rules, "Match User "+u+"\n    PermitOpen rcc-"+u+":22\n") || !strings.Contains(c.read("etc/passwd"), "\n"+u+":") {
+			t.Errorf("%s has no account", u)
+		}
+	}
+	if !ok || strings.Contains(rules, "root") || !strings.Contains(out, "'root'") {
+		t.Errorf("sshd started %v: %s", ok, out)
 	}
 }
 

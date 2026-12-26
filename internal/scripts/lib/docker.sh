@@ -222,9 +222,10 @@ wait_up() {
 # the host's own files. Their files are read and written inside the container
 # (docker exec), where a symlink reaches only that container's own files.
 
-# valid_name NAME: a server user name (names become paths below $DATA).
+# valid_name NAME: a server user name (names become paths below $DATA). The
+# gateway never lets root in.
 valid_name() {
-  case "$1" in ''|[!a-z]*|*[!a-z0-9-]*) return 1 ;; esac
+  case "$1" in ''|root|[!a-z]*|*[!a-z0-9-]*) return 1 ;; esac
   [ ${#1} -le 31 ]
 }
 
