@@ -38,6 +38,7 @@ if [ "$current" = 1 ]; then ensure_up "rcc-$NAME"; else renew_user "$NAME"; fi
 wait_up "rcc-$NAME" "$GW" || { docker logs --tail 30 "rcc-$NAME" >&2; exit 4; }
 printf '%s' "$KEYS_B64" | base64 -d | add_user_keys "$NAME"
 echo "port=$PORT"
+echo "host=$PUBLIC_HOST"
 echo "gwkey=$(hostkey "$GW")"
 echo "ukey=$(hostkey "rcc-$NAME")"
 echo "keys=$(count_keys "rcc-$NAME")"

@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,9 +23,9 @@ import (
 	"remote-cc/internal/sshconf"
 )
 
-// Config selects a server. DataDir, Port, Bind and Name are settings of
-// setup and init: left out, an installed server keeps its own and a new one
-// takes the default (server/init.sh).
+// Config selects a server. DataDir, Port, Bind, Name, Image and PublicHost are
+// settings of setup and init: left out, an installed server keeps its own and
+// a new one takes the default (server/init.sh).
 type Config struct {
 	remote.Target        // the Docker host: root or an account with sudo
 	InstallDir    string // default /opt/remote-cc
@@ -32,26 +33,16 @@ type Config struct {
 	Port          int    // default 2222
 	Bind          string // default: all interfaces, IPv4 and IPv6
 	// Image is --image. "" is not filled in by defaults, because it means
-	// something else per command: setup, init and migrate install
-	// defaultImage (see image); update keeps the server's configured
-	// image; egress uses the published egress image.
+	// something else per command: a new server gets defaultImage; one that
+	// exists keeps its own; egress uses the published egress image.
 	Image         string
-	PublicHost    string // address users connect to; default: what ssh resolves Dest to
+	PublicHost    string // address users connect to; default: what ssh resolves Dest to (see publicHost)
 	Name          string // instance: gateway "<name>-gateway", network "<name>"; default defaultName
 	InstallDocker bool
 }
 
-const defaultImage = "ghcr.io/notdesigned/remote-cc-server:latest"
-
-// image is the server image to install: --image, else the published one.
-func (c *Config) image() string {
-	if c.Image == "" {
-		return defaultImage
-	}
-	return c.Image
-}
-
 const (
+	defaultImage      = "ghcr.io/notdesigned/remote-cc-server:latest"
 	defaultInstallDir = "/opt/remote-cc"
 	defaultName       = "remote-cc"
 )
@@ -62,11 +53,29 @@ func (c *Config) defaults() {
 	}
 }
 
-func (c *Config) publicHost() string {
-	if c.PublicHost != "" {
-		return c.PublicHost
+// publicHost is the address users connect to: --public-host, else the one
+// given to setup, which the server keeps and its scripts answer with (f), else
+// what ssh resolves Dest to.
+func (c *Config) publicHost(f map[string]string) string {
+	if h := cmp.Or(c.PublicHost, f["host"]); h != "" {
+		return h
 	}
 	return remote.Hostname(c.Target)
+}
+
+// target is the server as the commands printed as hints name it.
+func (c *Config) target() string {
+	args := slices.Clone(c.Args)
+	if c.InstallDir != "" && c.InstallDir != defaultInstallDir {
+		args = append(args, "--install-dir", c.InstallDir)
+	}
+	args = append(args, c.Dest)
+	for i, a := range args {
+		if strings.ContainsAny(a, " \t\"'`$&|;<>()*?[]#~!\\{}") {
+			args[i] = remote.Quote(a)
+		}
+	}
+	return strings.Join(args, " ")
 }
 
 func (c *Config) open() (*remote.Conn, error) {
@@ -99,7 +108,7 @@ func (c *Config) initParams() string {
 		gateway = c.Name + "-gateway"
 	}
 	return remote.Vars("DIR", c.InstallDir, "DATA", c.DataDir, "PORT", port, "BIND", c.Bind,
-		"IMAGE", c.image(), "GW", gateway, "NET", c.Name, "INSTALL_DOCKER", remote.Bool(c.InstallDocker),
+		"IMAGE", c.Image, "DEFAULT_IMAGE", defaultImage, "GW", gateway, "NET", c.Name, "PUBLIC_HOST", c.PublicHost, "INSTALL_DOCKER", remote.Bool(c.InstallDocker),
 		"COMPOSE_B64", remote.Base64(deploy.ComposeGateway))
 }
 
@@ -113,11 +122,13 @@ func (c *Config) addParams(user string, keys []string) string {
 // and pinned host keys — init + server user add + device join in one step.
 // keyFiles (--key) authorize more keys for the user.
 func Setup(c Config, user, alias string, keyFiles []string) error {
-	if user == "" {
-		user = "owner"
+	if user != "" {
+		if err := sshconf.ValidUser(user); err != nil {
+			return err
+		}
 	}
-	if err := sshconf.ValidUser(user); err != nil {
-		return err
+	if alias != "" && !sshconf.ValidAlias(alias) {
+		return fmt.Errorf("invalid alias %q", alias)
 	}
 	extraKeys, err := readKeyFiles(keyFiles)
 	if err != nil {
@@ -128,23 +139,27 @@ func Setup(c Config, user, alias string, keyFiles []string) error {
 		return err
 	}
 	defer conn.Close()
-	host := c.publicHost()
-	if alias == "" {
-		alias = sshconf.DefaultAlias(host)
-	}
-	if !sshconf.ValidAlias(alias) {
-		return fmt.Errorf("invalid alias %q", alias)
-	}
-	pub, err := sshconf.EnsureKey(alias)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "rcc: setting up remote-cc on %s (user %s) …\n", c.Dest, user)
+	fmt.Fprintf(os.Stderr, "rcc: setting up remote-cc on %s …\n", c.Dest)
 	f, err := conn.Elevated(c.initParams(), scripts.Host("server/init.sh"))
 	if err != nil {
 		return fmt.Errorf("setup failed: %w", err)
 	}
 	remember(c)
+	host := c.publicHost(f)
+	if alias == "" {
+		alias = sshconf.DefaultAlias(host)
+	}
+	if user == "" {
+		user = "owner"
+		// Set up from here before: the logins and the history are that user's.
+		if s, err := sshconf.Lookup(alias); err == nil && s.Host == host {
+			user = s.User
+		}
+	}
+	pub, err := sshconf.EnsureKey(alias)
+	if err != nil {
+		return err
+	}
 	f2, err := conn.Elevated(c.addParams(user, append([]string{pub}, extraKeys...)), scripts.Host("server/user-add.sh"))
 	if err != nil {
 		return fmt.Errorf("setup failed while creating user %s: %w", user, err)
@@ -155,7 +170,7 @@ func Setup(c Config, user, alias string, keyFiles []string) error {
 		s.Jump = c.Dest
 		if !loopback(f["bind"]) {
 			fmt.Fprintf(os.Stderr, "rcc: port %d on %s is not reachable from here (cloud firewall?); going through %s.\n"+
-				"     Open TCP %d to connect directly, then run server setup again.\n", port, host, c.Dest, port)
+				"     Open TCP %d to connect directly, then run again:  %s server setup %s\n", port, host, c.Dest, port, remote.Prog, c.target())
 		}
 		if len(c.Args) > 0 {
 			fmt.Fprintf(os.Stderr, "rcc: note: ProxyJump uses %q as written; put the ssh options you passed into a Host entry for it.\n", c.Dest)
@@ -172,7 +187,7 @@ remote-cc is ready on %[1]s: you are user %[2]s, reachable as "%[3]s" (ssh confi
   %[4]s account login %[3]s  # sign in to Claude (once)
   %[4]s %[3]s                # in a project directory
   %[4]s server user add %[5]s <name>   # add people (prints a one-time invite)
-`, host, user, alias, remote.Prog, c.Dest)
+`, host, user, alias, remote.Prog, c.target())
 	return nil
 }
 
@@ -189,7 +204,7 @@ func Init(c Config) error {
 	}
 	remember(c)
 	fmt.Printf("gateway is running on port %s, host key %s\nadd users with:  %s server user add %s <name>\n",
-		f["port"], sshconf.Fingerprint(f["gwkey"]), remote.Prog, c.Dest)
+		f["port"], sshconf.Fingerprint(f["gwkey"]), remote.Prog, c.target())
 	return nil
 }
 
@@ -203,8 +218,8 @@ func Migrate(c Config, name, alias string, force bool) error {
 	defer conn.Close()
 	instance := cmp.Or(c.Name, defaultName)
 	fmt.Fprintf(os.Stderr, "rcc: converting %s (first user: %s) …\n", c.Dest, name)
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "IMAGE", c.image(), "FORCE", remote.Bool(force),
-		"GW", instance+"-gateway", "NET", instance,
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "IMAGE", cmp.Or(c.Image, defaultImage), "FORCE", remote.Bool(force),
+		"GW", instance+"-gateway", "NET", instance, "PUBLIC_HOST", c.PublicHost,
 		"COMPOSE_GW_B64", remote.Base64(deploy.ComposeGateway), "COMPOSE_USER_B64", remote.Base64(deploy.ComposeUser)),
 		scripts.Host("server/migrate.sh"))
 	if f["backup"] != "" {
@@ -288,7 +303,7 @@ func Remove(c Config, purge bool) error {
 		return fmt.Errorf("remove failed: %w", err)
 	}
 	Forget(c.Dest, c.InstallDir)
-	host := c.publicHost()
+	host := c.publicHost(f)
 	// The HOSTs on this machine for this server: their config entries and
 	// pinned host keys (gateway and containers) would only mislead now.
 	port, _ := strconv.Atoi(f["port"])

@@ -96,7 +96,7 @@ func commandTable() []*command {
 		installDir = option{name: "--install-dir", arg: "DIR", help: "where it is installed there (default: /opt/remote-cc)"}
 		data       = option{name: "--data", arg: "DIR", help: "where it keeps its data (default, on a new server: /var/lib/remote-cc)"}
 		image      = option{name: "--image", arg: "IMAGE", help: "the container image (default: the published one)"}
-		publicHost = option{name: "--public-host", arg: "NAME", help: "the address users connect to (default: SERVER's)"}
+		publicHost = option{name: "--public-host", arg: "NAME", help: "the address users connect to; setup and init tell the server (default: SERVER's)"}
 		instance   = option{name: "--name", arg: "INSTANCE", help: "tells servers on one host apart (default, on a new server: remote-cc)"}
 		accountEnv = def{"RCC_ACCOUNT=NAME", "the default --account (not with --rcb)"}
 		repoEnv    = def{"RCC_REPO=OWNER/NAME", "releases from a fork"}
@@ -172,7 +172,7 @@ func commandTable() []*command {
 		{name: "rcb logout", group: gRCB, summary: "remove the link", run: runRCBLogout},
 
 		{name: "server setup", args: "SERVER", group: gServer, ssh: true, summary: "install a server, with you as its first user",
-			help: []def{server}, opts: []option{{name: "--user", arg: "NAME", help: "your user name on it (default: owner)"}, alias, key, port, bind, docker, installDir, data, image, publicHost, instance},
+			help: []def{server}, opts: []option{{name: "--user", arg: "NAME", help: "your user name on it (default, on a new server: owner)"}, alias, key, port, bind, docker, installDir, data, image, publicHost, instance},
 			nargs: [2]int{1, 1}, run: runSetupServer},
 		{name: "server update", args: "SERVER | --all", group: gServer, ssh: true, summary: "update a server to the current image",
 			help: []def{server}, opts: []option{{name: "--all", help: "every server in server list"}, force, installDir, {name: "--image", arg: "IMAGE", help: "the container image (default: the one it uses)"}}, nargs: [2]int{0, 1}, run: runUpdateServer},
@@ -182,7 +182,7 @@ func commandTable() []*command {
 		{name: "server remove", args: "SERVER", group: gServer, ssh: true, summary: "remove a server's containers",
 			help: []def{server}, opts: []option{{name: "--purge", help: "and its data"}, installDir, publicHost}, nargs: [2]int{1, 1}, run: runRemoveServer},
 		{name: "server init", args: "SERVER", group: gServer, ssh: true, summary: "install a server without users",
-			help: []def{server}, opts: []option{port, bind, docker, installDir, data, image, instance}, nargs: [2]int{1, 1}, run: runServerInit},
+			help: []def{server}, opts: []option{port, bind, docker, installDir, data, image, publicHost, instance}, nargs: [2]int{1, 1}, run: runServerInit},
 		{name: "server migrate", args: "--user NAME SERVER", group: gServer, ssh: true, summary: "convert a single-container server (0.3, 0.4)",
 			help: []def{server}, opts: []option{{name: "--user", arg: "NAME", help: "the name its owner gets"}, alias, force, installDir, image, publicHost, instance}, nargs: [2]int{1, 1}, run: runServerMigrate},
 		{name: "server egress", args: "--rcb URL SERVER", group: gServer, ssh: true, summary: "install the egress host for --rcb sessions",

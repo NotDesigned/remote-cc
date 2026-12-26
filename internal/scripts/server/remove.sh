@@ -10,6 +10,7 @@ if [ -f "$DIR/.env" ] && [ ! -f "$DIR/compose.yml" ]; then touch "$DIR/multi-use
 load_server
 cd "$DIR" || exit 3
 echo "port=$PORT"
+echo "host=$PUBLIC_HOST"
 for d in users/*/; do
   if [ -d "$d" ]; then (cd "$d" && docker compose down >&2); fi
 done

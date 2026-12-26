@@ -26,7 +26,7 @@ func Egress(c Config, rcbURL string) error {
 	token := strings.TrimSpace(os.Getenv("RCC_EGRESS_TOKEN"))
 	if token == "" {
 		c.defaults()
-		name := c.publicHost()
+		name := c.publicHost(nil)
 		if c.Name != "" && c.Name != defaultName {
 			name += " (" + c.Name + ")"
 		}

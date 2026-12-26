@@ -364,7 +364,8 @@ count_keys() {
   in_container "$1" sh -c '{ grep -v rcc-invite- "$1" || true; } | grep -c " " || true' sh "$userkeys" 2>/dev/null | count -
 }
 
-# load_server: read the multi-user deployment in $DIR into DATA IMAGE PORT GW NET.
+# load_server: read the multi-user deployment in $DIR into DATA IMAGE PORT GW
+# NET PUBLIC_HOST ("": the address the admin uses).
 # shellcheck disable=SC2034 # the variables are for the calling script
 load_server() {
   if [ ! -f "$DIR/multi-user" ]; then
@@ -380,6 +381,7 @@ load_server() {
   PORT=$(sed -n 's/^RCC_PORT=//p' "$DIR/.env"); PORT=${PORT:-2222}
   GW=$(sed -n 's/^RCC_GATEWAY=//p' "$DIR/.env"); GW=${GW:-remote-cc-gateway}
   NET=$(sed -n 's/^RCC_NETWORK=//p' "$DIR/.env"); NET=${NET:-remote-cc}
+  PUBLIC_HOST=$(sed -n 's/^RCC_PUBLIC_HOST=//p' "$DIR/.env")
   [ -n "$DATA" ] || { echo "rcc: $DIR/.env has no RCC_DATA" >&2; exit 3; }
   mkdir -p "$DATA/invites"; chmod 755 "$DATA/invites"
 }

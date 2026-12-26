@@ -371,7 +371,7 @@ func TestPurgeAfterRemove(t *testing.T) {
 }
 
 func initParams(more ...string) []string {
-	return append([]string{"DATA=", "PORT=", "BIND=", "IMAGE=srv:1", "GW=", "NET=", "COMPOSE_B64=" + b64("gw compose\n")}, more...)
+	return append([]string{"DATA=", "PORT=", "BIND=", "IMAGE=", "DEFAULT_IMAGE=srv:default", "GW=", "NET=", "PUBLIC_HOST=", "COMPOSE_B64=" + b64("gw compose\n")}, more...)
 }
 
 // Running server setup again keeps what the first run chose, unless told
@@ -395,7 +395,7 @@ func TestSetupAgainKeepsSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(out, "RCC_DATA="+h.data, "RCC_PORT=3000", "RCC_PUBLISH=127.0.0.1:3000:22", "RCC_GATEWAY=gw", "RCC_NETWORK=net", "port=3000", "bind=127.0.0.1")
+	check(out, "RCC_IMAGE=srv:1", "RCC_DATA="+h.data, "RCC_PORT=3000", "RCC_PUBLISH=127.0.0.1:3000:22", "RCC_GATEWAY=gw", "RCC_NETWORK=net", "port=3000", "bind=127.0.0.1")
 	out, err = h.run("server/init.sh", "", initParams("PORT=4000")...)
 	if err != nil {
 		t.Fatal(err)
@@ -406,6 +406,23 @@ func TestSetupAgainKeepsSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(out, "RCC_PUBLISH=4000:22", "bind=")
+	// The address users connect to, for the invites of every later command.
+	if _, err := h.run("server/init.sh", "", initParams("PUBLIC_HOST=cc.example.com")...); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = h.run("server/init.sh", "", initParams()...); err != nil {
+		t.Fatal(err)
+	}
+	check(out, "RCC_PUBLIC_HOST=cc.example.com", "host=cc.example.com")
+	invite := []string{"NAME=alice", "ID=0123456789abcdef", "PUB=" + testKey, "TTL=1"}
+	if out, err = h.run("server/user-invite.sh", "", invite...); err != nil {
+		t.Fatal(err)
+	}
+	check(out, "host=cc.example.com")
+	if out, err := h.run("server/init.sh", "", append(initParams("DATA="+h.data+"2"), "DIR="+h.dir+"2")...); err != nil ||
+		!strings.Contains(h.read(filepath.Join(h.dir+"2", ".env")), "RCC_IMAGE=srv:default\n") {
+		t.Errorf("a new server's image: %v %q", err, out)
+	}
 }
 
 // A second server on the host needs directories of its own: taking the first

@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 # Installs or refreshes the gateway of a multi-user server. A parameter that is
 # empty keeps what this server already has, else takes the default.
-: "${DIR:?}" "${DATA?}" "${PORT?}" "${BIND?}" "${IMAGE:?}" "${GW?}" "${NET?}" "${COMPOSE_B64:?}"
+: "${DIR:?}" "${DATA?}" "${PORT?}" "${BIND?}" "${IMAGE?}" "${DEFAULT_IMAGE:?}" "${GW?}" "${NET?}" "${PUBLIC_HOST?}" "${COMPOSE_B64:?}"
 if [ -f "$DIR/compose.yml" ] && [ ! -f "$DIR/multi-user" ]; then
   echo "rcc: $DIR holds a single-container deployment; convert it with 'server migrate --user NAME'" >&2
   exit 3
@@ -27,6 +27,8 @@ if [ -f "$DIR/multi-user" ] && [ -n "$old_data" ] && { [ "$NET" != "$old_net" ] 
   exit 3
 fi
 GW=${GW:-$(have RCC_GATEWAY)}; GW=${GW:-$NET-gateway}
+IMAGE=${IMAGE:-$(have RCC_IMAGE)}; IMAGE=${IMAGE:-$DEFAULT_IMAGE}
+PUBLIC_HOST=${PUBLIC_HOST:-$(have RCC_PUBLIC_HOST)}
 case "$BIND" in
   0.0.0.0|"*") BIND="" ;;   # an explicit 0.0.0.0 would make Docker skip IPv6
 esac
@@ -47,6 +49,7 @@ RCC_DATA=$DATA
 RCC_IMAGE=$IMAGE
 RCC_GATEWAY=$GW
 RCC_NETWORK=$NET
+RCC_PUBLIC_HOST=$PUBLIC_HOST
 COMPOSE_PROJECT_NAME=$NET
 ENV
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
@@ -57,3 +60,4 @@ wait_up "$GW" || { docker compose logs --tail 30 >&2; exit 4; }
 echo "gwkey=$(hostkey "$GW")"
 echo "port=$PORT"
 echo "bind=$BIND"
+echo "host=$PUBLIC_HOST"
