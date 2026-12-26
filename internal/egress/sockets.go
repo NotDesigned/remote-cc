@@ -33,10 +33,12 @@ const socketName = "egress.sock"
 
 // Request asks for a node's namespace with the session's grant from
 // remote-claude-browser. The reply carries the namespace as a file
-// descriptor (SCM_RIGHTS) when OK.
+// descriptor (SCM_RIGHTS) when OK. Holds says that the session keeps the
+// connection open for as long as it uses the namespace.
 type Request struct {
 	Node  string `json:"node"`
 	Grant string `json:"grant,omitempty"`
+	Holds bool   `json:"holds,omitempty"`
 }
 type Reply struct {
 	OK    bool   `json:"ok"`
@@ -75,7 +77,8 @@ func (s *userSocket) inPlace() bool {
 var userName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 
 // ScanUsers keeps a socket at <UsersDir>/<user>/egress.sock for every user
-// directory, re-making one the user removed or replaced.
+// directory, re-making one the user removed or replaced. A user whose
+// directory is gone was removed: their namespaces stop.
 func (d *Daemon) ScanUsers() {
 	entries, err := os.ReadDir(d.o.UsersDir)
 	if err != nil {
@@ -126,6 +129,12 @@ func (d *Daemon) ScanUsers() {
 		}
 	}
 	d.mu.Unlock()
+	for _, rt := range d.running() {
+		if !seen[rt.key.user] {
+			log.Printf("%s: the user was removed; stopping it", rt)
+			d.stop(rt)
+		}
+	}
 }
 
 // listen makes a socket for user at path. The user may write their
@@ -182,18 +191,28 @@ func (d *Daemon) serve(user string, l *net.UnixListener) {
 			return
 		}
 		go func() {
-			defer func() { <-slots }()
-			d.handle(user, c)
+			defer c.Close()
+			rt, holds := d.handle(user, c)
+			<-slots
+			if rt == nil {
+				return
+			}
+			if holds {
+				c.SetDeadline(time.Time{})
+				c.Read(make([]byte, 1)) // returns when the session has ended
+			}
+			d.leave(rt, holds)
 		}()
 	}
 }
 
-func (d *Daemon) handle(user string, c *net.UnixConn) {
-	defer c.Close()
+// handle answers one request. It returns the runtime it handed over, which the
+// caller must leave, and whether the session holds the connection.
+func (d *Daemon) handle(user string, c *net.UnixConn) (*nodeRuntime, bool) {
 	c.SetDeadline(time.Now().Add(40 * time.Second))
 	line, err := bufio.NewReader(io.LimitReader(c, 4096)).ReadBytes('\n')
 	if err != nil && len(line) == 0 {
-		return
+		return nil, false
 	}
 	reply := func(r Reply, fd int) {
 		b, _ := json.Marshal(r)
@@ -206,7 +225,7 @@ func (d *Daemon) handle(user string, c *net.UnixConn) {
 	var req Request
 	if json.Unmarshal(line, &req) != nil || !validID(req.Node) {
 		reply(Reply{Error: "bad request"}, -1)
-		return
+		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
@@ -214,57 +233,79 @@ func (d *Daemon) handle(user string, c *net.UnixConn) {
 	if err != nil {
 		log.Printf("user %s, node %s: %v", user, req.Node, err)
 		reply(Reply{Error: err.Error()}, -1)
-		return
+		return nil, false
 	}
 	rt, err := d.ensure(ctx, runtimeKey{user: user, rcbUser: rcbUser, node: n.ID}, n)
 	if err != nil {
 		log.Printf("user %s, node %s: %v", user, req.Node, err)
 		reply(Reply{Error: err.Error()}, -1)
-		return
+		return nil, false
 	}
-	f, err := os.Open(filepath.Join(netnsDir, rt.layout.NS))
+	f, err := os.Open(filepath.Join(d.o.netnsDir, rt.layout.NS))
 	if err != nil {
+		d.leave(rt, true)
 		reply(Reply{Error: "namespace unavailable"}, -1)
-		return
+		return nil, false
 	}
 	defer f.Close()
 	log.Printf("%s: session (%s)", rt, rt.node.Name)
 	reply(Reply{OK: true, Node: rt.node.ID, Name: rt.node.Name, DNS: DNSAddress}, int(f.Fd()))
+	return rt, req.Holds
 }
 
 // Dial asks the egress daemon at sock for a node's namespace and returns its
-// file descriptor (the caller closes it).
-func Dial(sock, node, grant string, timeout time.Duration) (int, Reply, error) {
+// file descriptor (the caller closes it). The daemon takes the namespace to be
+// in use while held is open. That is a descriptor too, which programs this
+// process execs or starts inherit: it closes when the last of them ends.
+func Dial(sock, node, grant string, timeout time.Duration) (ns, held int, r Reply, err error) {
+	fail := func(err error) (int, int, Reply, error) { return -1, -1, r, err }
 	c, err := net.DialTimeout("unix", sock, 5*time.Second)
 	if err != nil {
-		return -1, Reply{}, fmt.Errorf("no egress host at %s (deploy it with 'server egress'): %w", sock, err)
+		return fail(fmt.Errorf("no egress host at %s (deploy it with 'server egress'): %w", sock, err))
 	}
 	defer c.Close()
 	uc := c.(*net.UnixConn)
 	uc.SetDeadline(time.Now().Add(timeout))
-	b, _ := json.Marshal(Request{Node: node, Grant: grant})
+	b, _ := json.Marshal(Request{Node: node, Grant: grant, Holds: true})
 	if _, err := uc.Write(append(b, '\n')); err != nil {
-		return -1, Reply{}, err
+		return fail(err)
 	}
 	buf, oob := make([]byte, 4096), make([]byte, syscall.CmsgSpace(4))
 	n, oobn, _, _, err := uc.ReadMsgUnix(buf, oob)
 	if err != nil {
-		return -1, Reply{}, err
+		return fail(err)
 	}
-	var r Reply
 	if err := json.Unmarshal(bytes.TrimSpace(buf[:n]), &r); err != nil {
-		return -1, Reply{}, err
+		return fail(err)
 	}
 	if !r.OK {
-		return -1, r, errors.New(r.Error)
+		return fail(errors.New(r.Error))
 	}
 	msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
 	if err != nil || len(msgs) != 1 {
-		return -1, r, errors.New("no namespace in the reply")
+		return fail(errors.New("no namespace in the reply"))
 	}
 	fds, err := syscall.ParseUnixRights(&msgs[0])
 	if err != nil || len(fds) != 1 {
-		return -1, r, errors.New("no namespace in the reply")
+		return fail(errors.New("no namespace in the reply"))
 	}
-	return fds[0], r, nil
+	if held, err = inheritable(uc); err != nil {
+		syscall.Close(fds[0])
+		return fail(err)
+	}
+	return fds[0], held, r, nil
+}
+
+// inheritable is a copy of c's descriptor that programs this process execs or
+// starts get too (dup clears close-on-exec).
+func inheritable(c *net.UnixConn) (fd int, err error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return -1, err
+	}
+	var dupErr error
+	if err := raw.Control(func(s uintptr) { fd, dupErr = syscall.Dup(int(s)) }); err != nil {
+		return -1, err
+	}
+	return fd, dupErr
 }

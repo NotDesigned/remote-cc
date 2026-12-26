@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -86,18 +87,18 @@ func (d *daemon) terminal(st *yamux.Stream) {
 			case tResize:
 				var s Size
 				if p.term != nil && json.Unmarshal(f.Payload, &s) == nil {
-					setSize(p.term, s)
+					p.term.resize(s)
 				}
 			case tRedraw:
 				if p.term != nil {
-					go redraw(p.term)
+					p.term.redraw()
 				}
 			case tStdoutGone:
 				if p.stdout != nil {
 					p.stdout.Close()
 				}
 			case tHangup:
-				syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP)
+				go d.hangUp(cmd, hangUpWait)
 			case tSignal:
 				var s proto.Signal
 				if json.Unmarshal(f.Payload, &s) == nil {
@@ -151,7 +152,7 @@ func readOpen(pc *proto.Conn) (open Open, files map[string][]byte, err error) {
 // program is Claude Code as rcc drives it: in a pseudo-terminal, or with pipes.
 type program struct {
 	stdin  *proto.Input
-	term   *os.File // the pseudo-terminal's master
+	term   *window  // the pseudo-terminal's
 	stdout *os.File // pipes: where its stdout is read
 	drain  func()   // waits for what it printed last
 }
@@ -163,7 +164,8 @@ func (d *daemon) startPTY(cmd *exec.Cmd, pc *proto.Conn, open Open) (*program, e
 		return nil, fmt.Errorf("pseudo-terminal: %w", err)
 	}
 	defer slave.Close()
-	setSize(master, open.Size)
+	term := &window{master: master}
+	term.resize(open.Size)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := d.start(cmd, &d.claude); err != nil {
@@ -181,7 +183,7 @@ func (d *daemon) startPTY(cmd *exec.Cmd, pc *proto.Conn, open Open) (*program, e
 			io.Writer
 			io.Closer
 		}{master, io.NopCloser(nil)}),
-		term: master,
+		term: term,
 		drain: func() { // background children may keep the terminal open
 			select {
 			case <-output:
@@ -279,22 +281,45 @@ func (d *daemon) waitClosed(st *yamux.Stream) {
 	}
 }
 
+// window is the size of a pseudo-terminal: rcc's terminal's, but for the
+// moment of a redraw.
+type window struct {
+	master *os.File
+	mu     sync.Mutex
+	size   Size
+}
+
+func (w *window) resize(s Size) {
+	if s.Rows == 0 || s.Cols == 0 {
+		s = Size{Rows: 24, Cols: 80}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.size = s
+	w.set(s)
+}
+
 // redraw makes Claude Code repaint (rcc's status line took a line of the
 // screen): a size change sends it SIGWINCH. Only the height changes, one
 // row for a moment: Ink erases its last frame by counting lines, and a
 // different width wraps them differently, leaving a copy of the frame on
-// the screen.
-func redraw(m *os.File) {
-	ws, err := unix.IoctlGetWinsize(int(m.Fd()), unix.TIOCGWINSZ)
-	if err != nil || ws.Row < 2 {
+// the screen. Another redraw or a new size may come in that moment.
+func (w *window) redraw() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.size.Rows < 2 {
 		return
 	}
-	setSize(m, Size{Rows: ws.Row - 1, Cols: ws.Col})
-	time.Sleep(150 * time.Millisecond)
-	// Unless rcc sent a new size meanwhile.
-	if now, err := unix.IoctlGetWinsize(int(m.Fd()), unix.TIOCGWINSZ); err == nil && now.Row == ws.Row-1 && now.Col == ws.Col {
-		setSize(m, Size{Rows: ws.Row, Cols: ws.Col})
-	}
+	w.set(Size{Rows: w.size.Rows - 1, Cols: w.size.Cols})
+	time.AfterFunc(150*time.Millisecond, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.set(w.size)
+	})
+}
+
+func (w *window) set(s Size) {
+	unix.IoctlSetWinsize(int(w.master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: s.Rows, Col: s.Cols})
 }
 
 // terminalEnv is Claude Code's environment: the daemon's own (base) with
@@ -365,11 +390,4 @@ func openPTY() (master, slave *os.File, err error) {
 		return nil, nil, err
 	}
 	return master, slave, nil
-}
-
-func setSize(f *os.File, s Size) {
-	if s.Rows == 0 || s.Cols == 0 {
-		s = Size{Rows: 24, Cols: 80}
-	}
-	unix.IoctlSetWinsize(int(f.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: s.Rows, Col: s.Cols})
 }

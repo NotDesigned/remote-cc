@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -64,15 +65,16 @@ type ClientConfig struct {
 	// Backoff is the wait before each reconnect attempt; default none for
 	// the first, then 1s, 2s, 4s, 8s, then 10s.
 	Backoff func(attempt int) time.Duration
-	// Reconnecting is called once per outage, before its first attempt,
-	// and before each attempt alongside a quiet connection, with the
-	// reason: ErrQuiet when nothing was heard for QuietAfter (the old
-	// connection stays and may yet carry on: the shared ssh connection must
-	// not be ended, only kept from carrying new ones), or why the connection
-	// was lost (resume.ErrSilent: nothing was heard for too long, so the
-	// shared ssh connection is most likely dead too). An outage that starts
-	// while an attempt alongside is under way skips the call: that attempt
-	// was announced with ErrQuiet.
+	// Reconnecting is called when the shared ssh connection may no longer do
+	// for the next attempt, with the reason. At the start of an outage: why
+	// the connection was lost (resume.ErrSilent: nothing was heard for too
+	// long, so the shared one is most likely dead too); an outage that starts
+	// while an attempt alongside is under way skips the call. Else ErrQuiet:
+	// the shared one must be kept from carrying new connections, but not
+	// ended, as what it carries may yet go on. That is before each attempt
+	// alongside a quiet connection, and after an attempt that got through
+	// but was not answered: the network went away again, and with it the ssh
+	// connection just made.
 	Reconnecting func(reason error)
 	// QuietAfter: once nothing was heard for this long, a new connection is
 	// tried alongside the quiet one, and takes over once the daemon answers
@@ -99,6 +101,10 @@ const DefaultQuietAfter = 15 * time.Second
 // quietShowAfter: a quiet connection shows on the status line once it has
 // been quiet this long more (and neither it nor a new one is through).
 var quietShowAfter = 5 * time.Second
+
+// answerWait is how long a new connection has to answer the hello, and then
+// the resume handshake: a frozen server may accept it and say nothing.
+var answerWait = 20 * time.Second
 
 // StartError: the first connection did not reach a session daemon (the
 // server-side start failed; its stderr says why).
@@ -156,7 +162,7 @@ func Run(cfg ClientConfig) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	link := resume.New(resume.Options{})
+	link := resume.New(resume.Options{AnswerWait: answerWait})
 	defer link.Close()
 	done, err := attachHello(link, tr, cfg.Token)
 	if err != nil {
@@ -195,33 +201,32 @@ func Run(cfg ClientConfig) (int, error) {
 		return 1, err
 	}
 	pc := proto.NewConn(ts)
-	for name, b := range cfg.RunFiles {
-		if err := pc.Write(tFile, []byte(name)); err != nil {
-			return 1, err
-		}
-		if _, err := (proto.ChunkWriter{C: pc, T: tData}).Write(b); err != nil {
-			return 1, err
-		}
-	}
-	if err := pc.WriteJSON(tOpen, Open{Size: cfg.size(), Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin,
-		Ports: cfg.Ports, IDE: cfg.IDE}); err != nil {
-		return 1, err
-	}
+	// Not waited for here: files take a while on a slow link, and if it goes
+	// down meanwhile, only the loop below brings it back.
+	opened := make(chan struct{})
+	go func() {
+		defer close(opened)
+		openTerminal(pc, cfg)
+	}()
+	out := newOutbox(pc, opened, ended)
 	go cfg.Commands(daemonStreams(mux, cfg.Ports, cfg.Logf))
 
 	if cfg.Terminal != nil && !cfg.Pipe {
 		if restore, err := cfg.Terminal.MakeRaw(); err == nil {
 			defer restore()
 		}
-		go cfg.Terminal.WatchSize(ended, func(s Size) { pc.WriteJSON(tResize, s) })
+		go cfg.Terminal.WatchSize(ended, func(s Size) { out.sendJSON(tResize, s) })
 	}
 
 	gate := newCtrlC()
 	switch {
 	case !cfg.Pipe:
-		go forwardKeys(cfg.Stdin, pc, gate)
+		go forwardKeys(cfg.Stdin, out, gate)
 	case !cfg.NoStdin:
-		go forwardStdin(cfg.Stdin, pc)
+		go func() {
+			<-opened
+			forwardStdin(cfg.Stdin, pc)
+		}()
 	}
 	results := make(chan result, 1)
 	go func() { results <- readTerminal(pc, stdout, cfg.Stderr, cfg.Pipe) }()
@@ -230,7 +235,7 @@ func Run(cfg ClientConfig) (int, error) {
 	// line of the screen: Claude Code draws its interface again.
 	redrawAfterStatus := func() {
 		if status.end() {
-			pc.Write(tRedraw, nil)
+			out.send(tRedraw, nil)
 		}
 	}
 	// A new connection tried alongside a quiet one (see QuietAfter).
@@ -290,20 +295,24 @@ func Run(cfg ClientConfig) (int, error) {
 		case r := <-results:
 			// Tell the daemon (it waits for this), and let it arrive.
 			ts.Close()
+			if r.err != nil || r.code > 128 { // killed by a signal
+				status.leave()
+			}
 			waitFlushed(link, done, 3*time.Second)
 			return r.code, r.err
 		case <-hangup:
 			hangup = nil
-			pc.Write(tHangup, nil)
+			out.send(tHangup, nil)
 		case name := <-cfg.Signals:
 			cfg.Logf("signal %s for Claude Code", name)
-			pc.WriteJSON(tSignal, proto.Signal{Name: name})
+			out.sendJSON(tSignal, proto.Signal{Name: name})
 		case <-done:
 			gate.lost()
 			cfg.Logf("connection lost: %v", link.LastError())
 			next, err := reconnect(cfg, link, status, gate.abort, hangup, netChanged, early)
 			early, quiet = nil, false
 			if err != nil {
+				status.leave()
 				return 1, err
 			}
 			done = next
@@ -332,7 +341,7 @@ func newCtrlC() *ctrlC { return &ctrlC{abort: make(chan struct{}, 1)} }
 func (g *ctrlC) swallow(p []byte) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	giveUp := g.disconnected && bytes.IndexByte(p, 3) >= 0
+	giveUp := g.disconnected && isCtrlC(p)
 	if giveUp {
 		select {
 		case g.abort <- struct{}{}:
@@ -341,6 +350,15 @@ func (g *ctrlC) swallow(p []byte) bool {
 	}
 	return giveUp
 }
+
+// extCtrlC is Ctrl-C as a terminal sends it once Claude Code has turned on
+// extended keys: CSI 99;5u (kitty's protocol) or CSI 27;5;99~ (xterm's
+// modifyOtherKeys). In the first, the key's code may be followed by others: a
+// layout without a c has that of the c key of a US keyboard as the third. 5 is
+// Ctrl alone, the rest with Caps Lock and Num Lock. :3 would be the release.
+var extCtrlC = regexp.MustCompile(`\x1b\[(?:(?:99(?::\d*)*|(?:[2-9]\d\d|\d{4,}):\d*:99);(?:5|69|133|197)(?::[12])?(?:;[\d:]*)?u|27;(?:5|69|133|197);99~)`)
+
+func isCtrlC(p []byte) bool { return bytes.IndexByte(p, 3) >= 0 || extCtrlC.Match(p) }
 
 // lost: the connection is down, before reconnecting.
 func (g *ctrlC) lost() {
@@ -363,11 +381,11 @@ func (g *ctrlC) reconnected() {
 
 // forwardKeys sends the keyboard to Claude Code, but for a Ctrl-C during an
 // outage (see ctrlC).
-func forwardKeys(stdin io.Reader, pc *proto.Conn, g *ctrlC) {
+func forwardKeys(stdin io.Reader, out *outbox, g *ctrlC) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := stdin.Read(buf)
-		if n > 0 && !g.swallow(buf[:n]) && pc.Write(tData, buf[:n]) != nil {
+		if n > 0 && !g.swallow(buf[:n]) && !out.send(tData, buf[:n]) {
 			return
 		}
 		if err != nil {
@@ -404,6 +422,17 @@ func openStreams(mux *yamux.Session, cfg ClientConfig) (terminal *yamux.Stream, 
 		go cfg.ExtraFiles(dir, st)
 	}
 	return open(string(kindTerminal))
+}
+
+// openTerminal sends what the daemon needs to start Claude Code. A failure
+// also ends the reading of pc, which tells of it.
+func openTerminal(pc *proto.Conn, cfg ClientConfig) {
+	for name, b := range cfg.RunFiles {
+		pc.Write(tFile, []byte(name))
+		proto.ChunkWriter{C: pc, T: tData}.Write(b)
+	}
+	pc.WriteJSON(tOpen, Open{Size: cfg.size(), Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin,
+		Ports: cfg.Ports, IDE: cfg.IDE})
 }
 
 // daemonStreams sorts the streams the daemon opens: connections to a
@@ -446,13 +475,25 @@ func forwardHere(st *yamux.Stream, ports []int, logf func(string, ...any)) {
 		st.Close()
 		return
 	}
-	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", line), 10*time.Second)
+	c, err := DialLoopback(port, 10*time.Second)
 	if err != nil {
 		logf("forward to port %d here: %v", port, err)
 		st.Close()
 		return
 	}
 	splice(st, c)
+}
+
+// DialLoopback connects to port on this computer: a program that listens on
+// "localhost" may have got 127.0.0.1 or ::1.
+func DialLoopback(port int, timeout time.Duration) (net.Conn, error) {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), timeout)
+	if err != nil {
+		if c, err6 := net.DialTimeout("tcp", net.JoinHostPort("::1", strconv.Itoa(port)), timeout); err6 == nil {
+			return c, nil
+		}
+	}
+	return c, err
 }
 
 // streamListener hands out the command streams daemonStreams sorted out.
@@ -551,10 +592,8 @@ func dialAttach(cfg ClientConfig, link *resume.Conn, confirmed bool) attachResul
 	if err != nil {
 		return attachResult{err: err}
 	}
-	// A frozen server may accept the connection and say nothing: the
-	// answer, and the resume handshake, are given 20s.
 	if confirmed {
-		h, err := sayHello(tr, cfg.Token, 20*time.Second)
+		h, err := sayHello(tr, cfg.Token, answerWait)
 		if err != nil {
 			return attachResult{err: err}
 		}
@@ -630,6 +669,9 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 		if errors.Is(r.err, errEnded) {
 			status.final(endedMessage)
 			return nil, r.err
+		}
+		if cfg.Reconnecting != nil && errors.Is(r.err, resume.ErrSilent) {
+			cfg.Reconnecting(ErrQuiet)
 		}
 		if time.Now().After(giveUp) {
 			status.final("could not reconnect")

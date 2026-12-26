@@ -3,11 +3,13 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"path"
 	"strconv"
 	"time"
 
 	"remote-cc/internal/remote"
 	"remote-cc/internal/server"
+	"remote-cc/internal/sshconf"
 )
 
 // serverConfig is the server a command names: the ssh target (its first
@@ -17,6 +19,21 @@ func serverConfig(in *invocation) (server.Config, error) {
 		PublicHost: in.s("--public-host"), Name: in.s("--name"), Bind: in.s("--bind"), InstallDocker: in.b("--install-docker")}
 	if len(in.pos) > 0 {
 		c.Dest = in.pos[0]
+	}
+	// The server compares these with what Docker reports, in this form.
+	for o, dir := range map[string]*string{"--install-dir": &c.InstallDir, "--data": &c.DataDir} {
+		if *dir == "" {
+			continue
+		}
+		if !path.IsAbs(*dir) {
+			return c, fmt.Errorf("bad %s: it is a full path on the server, like /srv/remote-cc", o)
+		}
+		*dir = path.Clean(*dir)
+	}
+	if c.PublicHost != "" {
+		if err := sshconf.ValidHost(c.PublicHost); err != nil {
+			return c, fmt.Errorf("bad --public-host: %w", err)
+		}
 	}
 	if port := in.s("--port"); port != "" {
 		p, err := strconv.Atoi(port)

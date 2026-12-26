@@ -2,7 +2,6 @@ package client
 
 import (
 	"encoding/json"
-	"net"
 	"net/url"
 	"os"
 	"path"
@@ -118,7 +117,7 @@ func ideLocks(goos, cwd string) map[int]json.RawMessage {
 // crashed leaves its lock file; the server's end of a forwarded port would
 // answer for it.
 func listening(port int) bool {
-	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 300*time.Millisecond)
+	c, err := live.DialLoopback(port, 300*time.Millisecond)
 	if err != nil {
 		return false
 	}

@@ -452,6 +452,26 @@ func (d *daemon) relay(l net.Listener, port int) {
 	}
 }
 
+// hangUpWait is how long Claude Code has to end after rcc's terminal was
+// closed. It gives its SessionEnd hooks up to 60 s.
+var hangUpWait = 70 * time.Second
+
+// hangUp ends Claude Code: by itself, or by force after wait.
+func (d *daemon) hangUp(claude *exec.Cmd, wait time.Duration) {
+	select {
+	case <-d.claudeDone:
+		return
+	default:
+	}
+	syscall.Kill(-claude.Process.Pid, syscall.SIGHUP)
+	select {
+	case <-d.claudeDone:
+	case <-time.After(wait):
+		d.logf("Claude Code did not end within %v; killing it", wait)
+		syscall.Kill(-claude.Process.Pid, syscall.SIGKILL)
+	}
+}
+
 // end stops everything and removes the session's directory.
 func (d *daemon) end(reason string) {
 	d.ending.Do(func() {
@@ -466,16 +486,7 @@ func (d *daemon) end(reason string) {
 		}
 		d.mu.Unlock()
 		if claude != nil {
-			select {
-			case <-d.claudeDone:
-			default:
-				syscall.Kill(-claude.Process.Pid, syscall.SIGHUP)
-				select {
-				case <-d.claudeDone:
-				case <-time.After(5 * time.Second):
-					syscall.Kill(-claude.Process.Pid, syscall.SIGKILL)
-				}
-			}
+			d.hangUp(claude, 5*time.Second)
 		}
 		if mux != nil {
 			mux.Close()

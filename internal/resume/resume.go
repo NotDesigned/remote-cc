@@ -43,10 +43,9 @@ const (
 	// does not disable it for non-terminal sessions, nor does a ProxyJump
 	// gateway) the reply that follows it waits a round trip: an ack sent
 	// right away made every keystroke's echo take two round trips.
-	ackDelay    = 200 * time.Millisecond
-	ackBytes    = 256 << 10
-	tick        = 50 * time.Millisecond
-	handshakeTO = 20 * time.Second
+	ackDelay = 200 * time.Millisecond
+	ackBytes = 256 << 10
+	tick     = 50 * time.Millisecond
 )
 
 // DefaultDeadAfter is Options.DeadAfter's default.
@@ -56,7 +55,8 @@ const DefaultDeadAfter = 45 * time.Second
 var ErrClosed = errors.New("resume: connection closed")
 
 // ErrSilent ends a transport on which nothing was heard for too long (see
-// LastError): the network, or the ssh connection carrying it, is gone.
+// LastError), also a new one (Attach): the network, or the ssh connection
+// carrying it, is gone.
 var ErrSilent = errors.New("resume: nothing heard from the other side")
 
 // Options tune a Conn. Zero values mean the defaults.
@@ -73,8 +73,12 @@ type Options struct {
 	// (an overloaded computer), the transport is given this long to answer
 	// a probe before it is closed (ErrSilent). Default 5s.
 	ProbeWait time.Duration
+	// AnswerWait is how long Attach waits for the other side (ErrSilent).
+	// Default 20s.
+	AnswerWait time.Duration
 	// MaxUnacked is how many written bytes may wait for an acknowledgement
-	// before Write blocks (also the receive buffer limit). Default 8 MiB.
+	// before Write blocks (also the receive buffer limit), and the most that
+	// is under way on a fast link (see pace). Default 8 MiB.
 	MaxUnacked int
 }
 
@@ -114,6 +118,9 @@ func New(opt Options) *Conn {
 	if opt.DeadAfter == 0 {
 		opt.DeadAfter = DefaultDeadAfter
 	}
+	if opt.AnswerWait == 0 {
+		opt.AnswerWait = 20 * time.Second
+	}
 	if opt.MaxUnacked == 0 {
 		opt.MaxUnacked = 8 << 20
 	}
@@ -128,6 +135,7 @@ func New(opt Options) *Conn {
 type attachment struct {
 	tr       io.ReadWriteCloser
 	sentTo   uint64 // stream offset written on this transport so far
+	pace     pace
 	ackSent  uint64
 	ackDue   time.Time // when a lone ack is due, if recvd > ackSent
 	pingNow  bool      // send a probe ping at once
@@ -179,7 +187,7 @@ func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 	recvd := c.recvd
 	c.mu.Unlock()
 	br := bufio.NewReaderSize(tr, 64<<10)
-	peer, err := handshake(tr, br, recvd)
+	peer, err := handshake(tr, br, recvd, c.opt.AnswerWait)
 	if err != nil {
 		tr.Close()
 		return nil, err
@@ -202,7 +210,9 @@ func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 	c.buf.drop(int(peer - c.acked))
 	c.acked = peer
 	now := c.now()
-	a := &attachment{tr: tr, sentTo: peer, ackSent: recvd, lastSend: now, lastRecv: now, done: make(chan struct{})}
+	// The ping it starts with measures the round trip (pace).
+	a := &attachment{tr: tr, sentTo: peer, pace: pace{window: newWindow}, pingNow: true,
+		ackSent: recvd, lastSend: now, lastRecv: now, done: make(chan struct{})}
 	c.cur = a
 	c.cond.Broadcast()
 	a.wg.Add(3)
@@ -212,7 +222,7 @@ func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 	return a.done, nil
 }
 
-func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64) (uint64, error) {
+func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64, wait time.Duration) (uint64, error) {
 	werr := make(chan error, 1)
 	go func() { werr <- writeFrame(tr, fResume, u64(recvd)) }()
 	type res struct {
@@ -231,14 +241,14 @@ func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64) (uint64, e
 		}
 		rres <- res{n: binary.BigEndian.Uint64(p)}
 	}()
-	timer := time.NewTimer(handshakeTO)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var r res
 	select {
 	case r = <-rres:
 	case <-timer.C:
 		tr.Close()
-		return 0, errors.New("resume: no answer from the other side")
+		return 0, fmt.Errorf("%w for %v after connecting", ErrSilent, wait)
 	}
 	if r.err != nil {
 		return 0, r.err
@@ -250,7 +260,7 @@ func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64) (uint64, e
 		}
 	case <-timer.C:
 		tr.Close()
-		return 0, errors.New("resume: could not write to the other side")
+		return 0, fmt.Errorf("%w for %v after connecting", ErrSilent, wait)
 	}
 	return r.n, nil
 }
@@ -296,9 +306,10 @@ func (c *Conn) reader(a *attachment, br *bufio.Reader) {
 			c.recvd += uint64(len(p))
 		case fAck:
 			if len(p) == 8 {
-				if n := binary.BigEndian.Uint64(p); n > c.acked && n <= c.written {
+				if n := binary.BigEndian.Uint64(p); n >= c.acked && n <= c.written {
 					c.buf.drop(int(n - c.acked))
 					c.acked = n
+					a.pace.acked(n, a.lastRecv, c.opt.MaxUnacked)
 				}
 			}
 		case fPing:
@@ -334,12 +345,16 @@ func (c *Conn) writer(a *attachment) {
 				return
 			}
 			now := c.now()
-			if a.sentTo < c.written {
+			if a.sentTo < c.written && a.sentTo-c.acked < a.pace.window {
 				start := a.sentTo - c.acked
 				end := min(start+maxChunk, uint64(c.buf.len()))
 				chunk = append(chunk[:0], c.buf.bytes()[start:end]...)
 				data = chunk
 				a.sentTo += uint64(len(data))
+				if a.pace.sent(a.sentTo, c.acked, now) {
+					a.pingNow = true
+				}
+				c.cond.Broadcast() // room for Write
 			}
 			// Acks ride along with data, else wait (see ackDelay).
 			if a.ackNow || c.recvd != a.ackSent && (data != nil || !now.Before(a.ackDue) || c.recvd-a.ackSent >= ackBytes) {
@@ -350,6 +365,9 @@ func (c *Conn) writer(a *attachment) {
 				ping, probe, a.pingNow = true, true, false
 			} else if now.Sub(a.lastSend) >= c.opt.PingEvery {
 				ping = true
+			}
+			if ping && a.pace.ping(a.sentTo, c.acked, now) {
+				probe = true
 			}
 			if data != nil || ack || ping {
 				a.lastSend = now
@@ -488,13 +506,14 @@ func (c *Conn) Read(p []byte) (int, error) {
 }
 
 // Write queues p for the other side. It blocks while MaxUnacked bytes are
-// waiting for an acknowledgement (e.g. while no transport is attached).
+// waiting for an acknowledgement (e.g. while no transport is attached), or
+// maxUnsent for their turn on the transport.
 func (c *Conn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := 0
 	for len(p) > 0 {
-		for !c.closed && c.buf.len() >= c.opt.MaxUnacked {
+		for !c.closed && (c.buf.len() >= c.opt.MaxUnacked || c.cur != nil && c.written-c.cur.sentTo >= maxUnsent) {
 			c.cond.Wait()
 		}
 		if c.closed {

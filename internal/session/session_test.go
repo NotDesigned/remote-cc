@@ -245,6 +245,196 @@ func TestCtrlCRacingReconnect(t *testing.T) {
 	h.waitOutput("got:two")
 }
 
+// flood serves commands that print n bytes at once, once down is set.
+func flood(n int, down *atomic.Bool) func(net.Listener) error {
+	return func(l net.Listener) error {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return err
+			}
+			go func() {
+				defer c.Close()
+				for !down.Load() {
+					time.Sleep(10 * time.Millisecond)
+				}
+				c.Write(make([]byte, n))
+			}()
+		}
+	}
+}
+
+// command runs a command, whose output it drops.
+func (h *harness) command() {
+	c, err := net.Dial("unix", filepath.Join(h.run, "s"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { c.Close() })
+	c.Write([]byte{1})
+	go io.Copy(io.Discard, c)
+}
+
+// During an outage Ctrl-C ends the session: also where Claude Code turned on
+// extended keys, and with output waiting that leaves no room for a key.
+func TestCtrlCGivesUp(t *testing.T) {
+	for name, keys := range map[string][]string{
+		"plain":                    {"\x03"},
+		"kitty":                    {"\x1b[99;5u"},
+		"kitty, shifted key, Num":  {"\x1b[99:67;133:1u"},
+		"kitty, Russian layout":    {"\x1b[1089::99;5u"},
+		"xterm":                    {"\x1b[27;5;99~"},
+		"after a key, output full": {"a", "\x03"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := newHarness(t, `printf 'ready\n'; while read a; do :; done`, time.Minute)
+			var down atomic.Bool
+			stdinR, stdinW := io.Pipe()
+			res := make(chan error, 1)
+			go func() {
+				_, err := Run(ClientConfig{Token: "tok", Connect: h.connectUnless(&down),
+					Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+					Commands: flood(20<<20, &down), Stdin: stdinR, Stdout: &h.out, Stderr: io.Discard,
+					Backoff: func(int) time.Duration { return 50 * time.Millisecond }})
+				res <- err
+			}()
+			h.waitOutput("ready")
+			if len(keys) > 1 {
+				for range 3 {
+					h.command()
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			down.Store(true)
+			h.cut()
+			time.Sleep(300 * time.Millisecond)
+			go func() {
+				for _, k := range keys {
+					stdinW.Write([]byte(k))
+				}
+			}()
+			select {
+			case err := <-res:
+				if err == nil || !strings.Contains(err.Error(), "gave up") {
+					t.Errorf("%v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still reconnecting")
+			}
+		})
+	}
+}
+
+func TestIsCtrlC(t *testing.T) {
+	for s, want := range map[string]bool{
+		"\x03": true, "ab\x03": true, "\x1b[99;5u": true, "\x1b[99;5:1u": true, "\x1b[99;5:2u": true, "\x1b[99;69u": true,
+		"\x1b[968::99;5u": true, "\x1b[27;5;99~": true, "x\x1b[99;5u": true,
+		"": false, "c": false, "99;5u": false, "\x1b[99u": false, "\x1b[99;1u": false,
+		"\x1b[99;6u":      false, // with Shift: copies
+		"\x1b[99;7u":      false, // with Alt
+		"\x1b[99;5:3u":    false, // released
+		"\x1b[199;5u":     false,
+		"\x1b[100;5u":     false,
+		"\x1b[106::99;5u": false, // Ctrl-J on a Dvorak keyboard
+		"\x1b[27;5;100~":  false, "\x1b[27;2;99~": false,
+	} {
+		if isCtrlC([]byte(s)) != want {
+			t.Errorf("%q: %v", s, !want)
+		}
+	}
+}
+
+// A connection that is lost again while what waited is being sent: the
+// redraw that finds no room then must not keep rcc from reconnecting.
+func TestLostAgainWithOutputWaiting(t *testing.T) {
+	h, _ := newHarness(t, `printf 'ready\n'; while read a; do printf 'got:%s\n' "$a"; done`, time.Minute)
+	var down, stall atomic.Bool
+	stdinR, stdinW := io.Pipe()
+	reconnected := make(chan struct{}, 10)
+	go Run(ClientConfig{Token: "tok",
+		Connect: func(first bool) (io.ReadWriteCloser, error) {
+			if down.Load() {
+				return nil, errors.New("network down")
+			}
+			c, err := h.connect(first)
+			if err == nil && stall.Load() {
+				return &slow{ReadWriteCloser: c}, nil
+			}
+			return c, err
+		},
+		Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+		Commands: flood(20<<20, &down), Stdin: stdinR, Stdout: &h.out, Stderr: io.Discard,
+		Terminal: fakeTerm{Size{Rows: 24, Cols: 80}},
+		Backoff:  func(int) time.Duration { return 50 * time.Millisecond },
+		Logf: func(f string, a ...any) {
+			if strings.HasPrefix(f, "reconnected") {
+				reconnected <- struct{}{}
+			}
+		}})
+	h.waitOutput("ready")
+	for range 3 {
+		h.command()
+	}
+	time.Sleep(200 * time.Millisecond)
+	down.Store(true)
+	h.cut()
+	time.Sleep(1500 * time.Millisecond) // the status shows: a redraw is due
+	stall.Store(true)
+	down.Store(false)
+	<-reconnected
+	time.Sleep(300 * time.Millisecond)
+	stall.Store(false)
+	h.cut()
+	select {
+	case <-reconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not reconnect")
+	}
+	go stdinW.Write([]byte("one\n"))
+	h.waitOutput("got:one")
+}
+
+// A connection lost while the session starts, with large files on their way
+// to the daemon, is made again as well.
+func TestLostWhileStarting(t *testing.T) {
+	h, _ := newHarness(t, `wc -c < "$RUN/a"; sleep 60`, time.Minute)
+	t.Setenv("RUN", h.run)
+	stdinR, _ := io.Pipe()
+	go Run(ClientConfig{Token: "tok",
+		Connect: func(first bool) (io.ReadWriteCloser, error) {
+			c, err := h.connect(first)
+			if err == nil && first {
+				return &endsAfter{ReadWriteCloser: c, n: 100 << 10}, nil
+			}
+			return c, err
+		},
+		Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+		Commands: echo, Stdin: stdinR, Stdout: &h.out, Stderr: io.Discard,
+		RunFiles: map[string][]byte{"a": make([]byte, 1<<20)}})
+	h.waitOutput("1048576")
+}
+
+// endsAfter is a connection that ends once n bytes were written.
+type endsAfter struct {
+	io.ReadWriteCloser
+	n int
+}
+
+func (c *endsAfter) Write(p []byte) (int, error) {
+	if c.n -= len(p); c.n < 0 {
+		c.Close()
+	}
+	return c.ReadWriteCloser.Write(p)
+}
+
+// slow sends 32 KiB in 100 ms.
+type slow struct{ io.ReadWriteCloser }
+
+func (s *slow) Write(p []byte) (int, error) {
+	time.Sleep(time.Duration(len(p)) * 100 * time.Millisecond / (32 << 10))
+	return s.ReadWriteCloser.Write(p)
+}
+
 // Without a connection for the grace period, the daemon ends the session
 // and removes its directory; the client then hears that it ended.
 func TestGracePeriod(t *testing.T) {
@@ -381,6 +571,159 @@ func (h *harness) connectUnless(down *atomic.Bool) func(bool) (io.ReadWriteClose
 			return nil, errors.New("network down")
 		}
 		return h.connect(first)
+	}
+}
+
+// However rcc ends without Claude Code having put the terminal right, the
+// terminal is as it was before: cursor, keys, mouse, paste, main screen. What
+// rcc says last comes after that, or it would be on the alternate screen.
+func TestTerminalLeftAsFound(t *testing.T) {
+	const modes = "\x1b[?1049h\x1b[>5u\x1b[>4;2m\x1b[?2004h\x1b[?1004h\x1b[?1003h\x1b[?25l"
+	for name, c := range map[string]struct {
+		then  string // what Claude Code does after it has turned them on
+		end   func(h *harness, d *daemon, keys io.Writer, hangup chan struct{}, down *atomic.Bool)
+		reset bool
+		last  string
+	}{
+		"gave up": {"sleep 60", func(h *harness, d *daemon, keys io.Writer, _ chan struct{}, down *atomic.Bool) {
+			down.Store(true)
+			h.cut()
+			time.Sleep(200 * time.Millisecond)
+			keys.Write([]byte{3})
+		}, true, "\r\nrcc: gave up reconnecting\r\n"},
+		"ended on the server": {"sleep 60", func(h *harness, d *daemon, _ io.Writer, _ chan struct{}, down *atomic.Bool) {
+			down.Store(true)
+			h.cut()
+			d.end("test")
+			down.Store(false)
+		}, true, "\r\nrcc: " + endedMessage + "\r\n"},
+		"hung up during an outage": {"sleep 60", func(h *harness, d *daemon, _ io.Writer, hangup chan struct{}, down *atomic.Bool) {
+			down.Store(true)
+			h.cut()
+			time.Sleep(200 * time.Millisecond)
+			close(hangup)
+		}, true, ""},
+		"killed": {"kill -9 $$", nil, true, ""},
+		"exits":  {"printf bye; exit 3", nil, false, "bye"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, d := newHarness(t, `printf '`+strings.ReplaceAll(modes, "\x1b", `\033`)+`ready\n'; `+c.then, time.Minute)
+			stdinR, stdinW := io.Pipe()
+			hangup := make(chan struct{})
+			var down atomic.Bool
+			res := make(chan struct{})
+			go func() {
+				Run(ClientConfig{Token: "tok", Connect: h.connectUnless(&down),
+					Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+					Commands: echo, Stdin: stdinR, Stdout: &h.out, Stderr: &h.out, Hangup: hangup,
+					Terminal: fakeTerm{Size{Rows: 24, Cols: 80}},
+					Backoff:  func(int) time.Duration { return 50 * time.Millisecond }})
+				close(res)
+			}()
+			h.waitOutput("ready")
+			if c.end != nil {
+				c.end(h, d, stdinW, hangup, &down)
+			}
+			select {
+			case <-res:
+			case <-time.After(10 * time.Second):
+				t.Fatal("still running")
+			}
+			_, after, _ := strings.Cut(h.out.String(), "ready\r\n")
+			want := c.last
+			if c.reset {
+				want = resetTerminal + want
+			}
+			if after != want {
+				t.Errorf("after Claude Code's last output\n%q, want\n%q", after, want)
+			}
+		})
+	}
+}
+
+// A new connection that gets through but is not answered (the network went
+// away again) is told of like a quiet one: the next attempt must not share
+// its ssh connection.
+func TestUnansweredAttemptIsTold(t *testing.T) {
+	defer func(d time.Duration) { answerWait = d }(answerWait)
+	answerWait = 300 * time.Millisecond
+	h, _ := newHarness(t, `printf 'ready\n'; while read a; do printf 'got:%s\n' "$a"; done`, time.Minute)
+	stdinR, stdinW := io.Pipe()
+	var mu sync.Mutex
+	var log []string
+	note := func(s string) { mu.Lock(); log = append(log, s); mu.Unlock() }
+	attempts := 0
+	go Run(ClientConfig{Token: "tok",
+		Connect: func(first bool) (io.ReadWriteCloser, error) {
+			if attempts++; attempts != 2 {
+				note("connect")
+				return h.connect(first)
+			}
+			note("silent")
+			a, b := net.Pipe()
+			go io.Copy(io.Discard, b)
+			return a, nil
+		},
+		Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+		Commands: echo, Stdin: stdinR, Stdout: &h.out, Stderr: io.Discard,
+		Backoff: func(int) time.Duration { return 10 * time.Millisecond },
+		Reconnecting: func(err error) {
+			if errors.Is(err, ErrQuiet) {
+				note("quiet")
+			} else {
+				note("lost")
+			}
+		}})
+	h.waitOutput("ready")
+	h.cut()
+	go stdinW.Write([]byte("one\n"))
+	h.waitOutput("got:one")
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(log, " "); got != "connect lost silent quiet connect" {
+		t.Errorf("%s", got)
+	}
+}
+
+// A closed terminal ends Claude Code: with the time it takes to end by
+// itself, but also when it hangs.
+func TestHangupEndsSession(t *testing.T) {
+	defer func(d time.Duration) { hangUpWait = d }(hangUpWait)
+	hangUpWait = 2 * time.Second
+	for name, c := range map[string]struct {
+		launch string
+		code   int
+	}{
+		"takes a moment": {`trap 'sleep 1; exit 5' HUP; printf 'ready\n'; while :; do sleep 0.1; done`, 5},
+		"hangs":          {`trap '' HUP; printf 'ready\n'; while :; do sleep 0.1; done`, 128 + 9},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, d := newHarness(t, c.launch, time.Minute)
+			stdinR, _ := io.Pipe()
+			hangup := make(chan struct{})
+			res := make(chan [2]any, 1)
+			go func() {
+				code, err := Run(ClientConfig{Token: "tok", Connect: h.connect,
+					Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+					Commands: echo, Stdin: stdinR, Stdout: &h.out, Stderr: io.Discard, Hangup: hangup})
+				res <- [2]any{code, err}
+			}()
+			h.waitOutput("ready")
+			close(hangup)
+			select {
+			case r := <-res:
+				if r[0] != c.code || r[1] != nil {
+					t.Errorf("code %v, err %v; want %d", r[0], r[1], c.code)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("rcc still waits")
+			}
+			select {
+			case <-d.finished:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the session goes on")
+			}
+		})
 	}
 }
 

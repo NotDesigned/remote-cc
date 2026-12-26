@@ -26,7 +26,7 @@ func singleHost(t *testing.T) *fakeHost {
 
 func migrateParams() []string {
 	return []string{"NAME=owner", "IMAGE=srv:1", "FORCE=0", "GW=gw", "NET=net",
-		"COMPOSE_GW_B64=" + b64("gw compose\n"), "COMPOSE_USER_B64=" + b64("user compose\n")}
+		"PUBLIC_HOST=cc.example.com", "COMPOSE_GW_B64=" + b64("gw compose\n"), "COMPOSE_USER_B64=" + b64("user compose\n")}
 }
 
 func TestMigrate(t *testing.T) {

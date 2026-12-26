@@ -170,6 +170,63 @@ func TestBackgroundJobOutlivesCommand(t *testing.T) {
 	}
 }
 
+// So does one that prints: nobody reads that any more, but it is no reason for
+// the job to end. The command itself does not wait for it, however much or
+// often it prints.
+func TestBackgroundJobGoesOnPrinting(t *testing.T) {
+	addr := startAgent(t)
+	for name, job := range map[string]string{
+		"now and then": `for i in 1 2 3 4 5 6 7 8; do sleep 0.5; echo tick $i; echo tick $i >&2; done`,
+		"all the time": `i=0; while [ $i -lt 200000 ]; do echo $i and some more to fill the pipe; i=$((i+1)); done; sleep 3`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			local, rdir := remoteDir(t)
+			start := time.Now()
+			r := call(t, addr, proto.Start{Cmd: `echo first; (` + job + `; echo done > late) &`, Cwd: rdir})
+			if r.failure != "" || r.exit.Code != 0 || !strings.HasPrefix(r.out, "first\n") {
+				t.Fatalf("failure=%q exit=%+v stderr=%q", r.failure, r.exit, r.errOut)
+			}
+			if _, err := os.Stat(filepath.Join(local, "late")); err == nil {
+				t.Errorf("the command waited %v for its background job", time.Since(start))
+			}
+			if !appears(filepath.Join(local, "late"), 30*time.Second) {
+				t.Fatal("the background job ended when it printed after its command")
+			}
+		})
+	}
+}
+
+// What a command printed arrives whole, also when the link is stalled as the
+// command ends.
+func TestOutputWholeOnStalledLink(t *testing.T) {
+	a, err := New(Options{Token: "tok", TempDir: t.TempDir()})
+	if err != nil {
+		t.Skipf("no shell: %v", err)
+	}
+	_, rdir := remoteDir(t)
+	here, there := net.Pipe() // no buffer: what is not read is not sent
+	defer there.Close()
+	go a.handle(here)
+	c := proto.NewConn(there)
+	c.WriteJSON(proto.TStart, proto.Start{Version: proto.Version, Token: "tok", Cwd: rdir,
+		Cmd: `i=0; while [ $i -lt 600 ]; do echo "line $i of a build log that is somewhat longer than a pipe's buffer"; i=$((i+1)); done; echo "FAILED: 3 tests"`})
+	time.Sleep(4 * time.Second)
+	var out strings.Builder
+	for {
+		f, err := c.Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Type == proto.TExit {
+			break
+		}
+		out.Write(f.Payload)
+	}
+	if n := strings.Count(out.String(), "\n"); n != 601 || !strings.HasSuffix(out.String(), "FAILED: 3 tests\n") {
+		t.Errorf("%d lines of 601, the end: %q", n, out.String()[max(0, out.Len()-80):])
+	}
+}
+
 // A command told to end takes with it a child that ignores that.
 func TestSignalledCommandLeavesNothing(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -220,6 +277,39 @@ func TestCommandEndsWithShim(t *testing.T) {
 				t.Fatal("the command went on without its shim")
 			}
 		})
+	}
+}
+
+// The same with output waiting that the shim will not read any more.
+func TestCommandEndsWithShimOutputWaiting(t *testing.T) {
+	a, err := New(Options{Token: "tok", TempDir: t.TempDir()})
+	if err != nil {
+		t.Skipf("no shell: %v", err)
+	}
+	_, rdir := remoteDir(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	nc, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	here, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { a.handle(here); close(done) }()
+	proto.NewConn(nc).WriteJSON(proto.TStart, proto.Start{Version: proto.Version, Token: "tok", Cwd: rdir, Cmd: `cat /dev/zero`})
+	time.Sleep(time.Second)
+	nc.(*net.TCPConn).CloseWrite()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("still sending to a shim that is gone")
 	}
 }
 

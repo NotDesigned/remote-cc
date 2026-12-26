@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,6 +63,89 @@ func TestUpdateDefersBusyUsers(t *testing.T) {
 	}
 	if h.read(filepath.Join(h.dir, "pending-worker.sh")) != "echo worker\n" {
 		t.Error("worker script not written")
+	}
+}
+
+// The admin's connection goes away while a container is being replaced: the
+// next line written to it ends docker compose, and the script. The worker,
+// which waits for the server's lock, does the rest, so nobody is left without
+// their container (or everybody without the gateway).
+func TestUpdateCutOff(t *testing.T) {
+	for _, c := range []struct {
+		during, script string
+		params         []string
+		left           []string // what the worker still has to do
+	}{
+		{"", "server/update.sh", updateParams(), []string{"", "users/alice", "users/bob", "users/carol", "egress"}},
+		{"users/bob", "server/update.sh", updateParams(), []string{"users/bob", "users/carol", "egress"}},
+		{"egress", "server/egress.sh", egressParams(), []string{"egress", "users/alice", "users/bob", "users/carol"}},
+		{"users/bob", "server/egress.sh", egressParams(), []string{"users/bob", "users/carol"}},
+		{"users/bob", "server/user-add.sh", []string{"NAME=bob", "KEYS_B64=", "COMPOSE_B64=" + b64("user compose\n")}, []string{"users/bob"}},
+		{"users/bob", "server/user-rebuild.sh", []string{"NAME=bob", "FORCE=0"}, []string{"users/bob"}},
+	} {
+		t.Run(c.script+" during "+filepath.Join(".", c.during), func(t *testing.T) {
+			h := newFakeHost(t, "alice", "bob", "carol")
+			egressHost(t, h, "sha:e2")
+			newImage(h)
+			for _, u := range []string{"alice", "bob", "carol"} {
+				h.write(filepath.Join(h.dir, "users", u, "compose.yml"), "an older compose file\n")
+				h.container("rcc-"+u, map[string]string{"egress": "/elsewhere"})
+			}
+			hook, there, gone := filepath.Join(h.fake, "compose-hook"), filepath.Join(h.fake, "there"), filepath.Join(h.fake, "gone")
+			h.write(hook, "if [ \"$(pwd)\" = '"+filepath.Join(h.dir, c.during)+"' ]; then : > '"+there+"'; until [ -f '"+gone+"' ]; do sleep 0.02; done; fi\n"+
+				"echo progress >&2\n")
+			cmd := h.command(c.script, withWorker(h, c.params)...)
+			cmd.Stdin = strings.NewReader("rcch_new\n")
+			out, _ := cmd.StdoutPipe()
+			errs, _ := cmd.StderrPipe()
+			go io.Copy(io.Discard, errs)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; !exists(there); i++ {
+				if i > 500 {
+					t.Fatal("compose did not run there")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			out.Close()
+			errs.Close()
+			h.write(gone, "")
+			if cmd.Wait() == nil {
+				t.Fatal("not cut off")
+			}
+			os.Remove(hook)
+			if h.read(filepath.Join(h.fake, "worker.log")) == "" {
+				t.Fatal("no worker was started")
+			}
+			if out, err := h.run("server/pending.sh", ""); err != nil {
+				t.Fatalf("worker: %v %s", err, out)
+			}
+			for _, d := range c.left {
+				d = filepath.Join(h.dir, d)
+				if !strings.Contains(h.composeLog(), d+" compose up") {
+					t.Errorf("the worker left %s as it was: %q", d, h.composeLog())
+				}
+				if f := h.read(filepath.Join(d, "compose.yml")); exists(filepath.Join(d, "update-pending")) || strings.Contains(f, "older") && !strings.Contains(c.script, "rebuild") {
+					t.Errorf("%s is not up to date (%q)", d, f)
+				}
+			}
+		})
+	}
+}
+
+// The egress host's new token is written, and the image is still being pulled:
+// the worker that would go on from there runs already.
+func TestEgressWorkerBeforePull(t *testing.T) {
+	h := newFakeHost(t, "alice")
+	egressHost(t, h, "sha:e1")
+	docker, seen := filepath.Join(h.bin, "docker"), filepath.Join(h.fake, "worker-at-pull")
+	h.write(docker, strings.Replace(h.read(docker), "pull) ", "pull) cp \"$FAKE/worker.log\" '"+seen+"' 2>/dev/null; ", 1))
+	if _, err := h.run("server/egress.sh", "rcch_new\n", withWorker(h, egressParams())...); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(seen) {
+		t.Error("no worker was started before the pull")
 	}
 }
 

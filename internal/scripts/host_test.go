@@ -74,7 +74,7 @@ func TestHungContainer(t *testing.T) {
 // The scripts accept exactly the user names the CLI does.
 func TestValidName(t *testing.T) {
 	for _, name := range []string{"a", "alice-2", strings.Repeat("a", 31), strings.Repeat("a", 32), "", "Alice",
-		"2a", "-a", "a_b", "a b", "../x", "alice\n../../etc", "x\n", "é"} {
+		"root", "staff", "2a", "-a", "a_b", "a b", "../x", "alice\n../../etc", "x\n", "é"} {
 		want := sshconf.ValidUser(name) == nil
 		cmd := exec.Command("sh", "-c", "docker() { :; }\n"+Get("lib/docker.sh")+"\nvalid_name \"$1\"", "sh", name)
 		if got := cmd.Run() == nil; got != want {
@@ -137,6 +137,42 @@ func TestFailedRecreateIsRetried(t *testing.T) {
 				t.Errorf("not settled after that: %q", out)
 			}
 		})
+	}
+}
+
+// A user whose container is missing (their server user add failed, or a
+// recreate was cut short) gets one, wherever they are in the list.
+func TestUpdateMakesMissingContainers(t *testing.T) {
+	for _, shell := range []string{"dash", "bash", "busybox"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			continue
+		}
+		for _, missing := range []string{"alice", "bob"} {
+			h := newFakeHost(t, "alice", "bob")
+			h.sh = shell
+			os.RemoveAll(filepath.Join(h.fake, "c/rcc-"+missing))
+			out, err := h.run("server/update.sh", "", updateParams()...)
+			if err != nil || !strings.Contains(out, "updated="+missing+"\n") || !strings.Contains(out, "after=2.0.0\n") {
+				t.Errorf("%s, no rcc-%s: %v %q", shell, missing, err, out)
+			}
+		}
+	}
+}
+
+// A container that ends again and again, which Docker reports as running: the
+// gateway is not up to date, and a user's is not busy.
+func TestUpdateReplacesLoopingContainers(t *testing.T) {
+	h := newFakeHost(t, "alice")
+	h.container("gw", map[string]string{"running": "looping"})
+	if out, err := h.run("server/update.sh", "", updateParams()...); err != nil || !strings.Contains(out, "gateway=updated") ||
+		!strings.Contains(h.composeLog(), h.dir+" compose up -d --force-recreate") {
+		t.Errorf("gateway: %v %q / %q", err, out, h.composeLog())
+	}
+	h.container("gw", map[string]string{"running": "true"})
+	h.container("rcc-alice", map[string]string{"running": "looping"})
+	newImage(h)
+	if out, err := h.run("server/update.sh", "", updateParams()...); err != nil || !strings.Contains(out, "updated=alice\n") {
+		t.Errorf("user: %v %q", err, out)
 	}
 }
 
@@ -207,7 +243,6 @@ func TestUserAddKeepsSessions(t *testing.T) {
 
 // Two admins at once lose neither one's user.
 func TestConcurrentUserAdd(t *testing.T) {
-	needsFlock(t)
 	h := newFakeHost(t, "alice")
 	mktemp, _ := exec.LookPath("mktemp")
 	h.tool("mktemp", "sleep 0.2; exec "+mktemp+" \"$@\"\n") // widens the race
@@ -293,8 +328,58 @@ func TestRemoveKeepsOtherFiles(t *testing.T) {
 	}
 }
 
+// What a removal kept can be deleted later, and a deletion that was cut short
+// can be run again.
+func TestPurgeAfterRemove(t *testing.T) {
+	h := newFakeHost(t, "alice", "bob")
+	egressHost(t, h, "sha:e1")
+	login := filepath.Join(h.data, "users/bob/root/login")
+	h.write(login, "x")
+	remove := func(purge string) error {
+		_, err := h.run("server/user-remove.sh", "", "NAME=bob", "FORCE=0", "PURGE="+purge)
+		return err
+	}
+	if err := remove("0"); err != nil || !exists(login) {
+		t.Fatalf("%v, data kept %v", err, exists(login))
+	}
+	os.RemoveAll(filepath.Join(h.fake, "c/rcc-bob"))
+	if err := remove("1"); err != nil || exists(filepath.Join(h.data, "users/bob")) {
+		t.Errorf("purging a removed user: %v", err)
+	}
+	if err := remove("1"); err == nil {
+		t.Error("removed a user who was never there")
+	}
+
+	alice := filepath.Join(h.data, "users/alice/root/login")
+	h.write(alice, "x")
+	if _, err := h.run("server/remove.sh", "", "PURGE=0"); err != nil || !exists(alice) {
+		t.Fatalf("%v, data kept %v", err, exists(alice))
+	}
+	if exists(filepath.Join(h.dir, "egress/token")) {
+		t.Error("the egress host's token was kept")
+	}
+	if _, err := h.run("server/update.sh", "", updateParams()...); err == nil {
+		t.Error("a removed server was updated")
+	}
+	// A server set up since then over the kept data has it now.
+	mounts := filepath.Join(h.fake, "mounts", strings.ReplaceAll(h.data+"/gateway/ssh", "/", "_"))
+	h.container("two-gateway", map[string]string{"wd": h.dir + "2"})
+	h.write(mounts, "two-gateway\n")
+	if _, err := h.run("server/remove.sh", "", "PURGE=1"); err == nil || !exists(alice) || !strings.Contains(h.stderr, "two-gateway") {
+		t.Errorf("another server's data: purged %v, %v %q", !exists(alice), err, h.stderr)
+	}
+	os.Remove(mounts)
+	h.write(filepath.Join(h.fake, "compose-fails"), "") // there is nothing for compose to do
+	if _, err := h.run("server/remove.sh", "", "PURGE=1"); err != nil || exists(h.data) || exists(h.dir) {
+		t.Errorf("purging a removed server: %v, data left %v, install dir left %v", err, exists(h.data), exists(h.dir))
+	}
+	if _, err := h.run("server/remove.sh", "", "PURGE=1"); err == nil {
+		t.Error("removed a server that was never there")
+	}
+}
+
 func initParams(more ...string) []string {
-	return append([]string{"DATA=", "PORT=", "BIND=", "IMAGE=srv:1", "GW=", "NET=", "COMPOSE_B64=" + b64("gw compose\n")}, more...)
+	return append([]string{"DATA=", "PORT=", "BIND=", "IMAGE=", "DEFAULT_IMAGE=srv:default", "GW=", "NET=", "PUBLIC_HOST=", "COMPOSE_B64=" + b64("gw compose\n")}, more...)
 }
 
 // Running server setup again keeps what the first run chose, unless told
@@ -318,7 +403,7 @@ func TestSetupAgainKeepsSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(out, "RCC_DATA="+h.data, "RCC_PORT=3000", "RCC_PUBLISH=127.0.0.1:3000:22", "RCC_GATEWAY=gw", "RCC_NETWORK=net", "port=3000", "bind=127.0.0.1")
+	check(out, "RCC_IMAGE=srv:1", "RCC_DATA="+h.data, "RCC_PORT=3000", "RCC_PUBLISH=127.0.0.1:3000:22", "RCC_GATEWAY=gw", "RCC_NETWORK=net", "port=3000", "bind=127.0.0.1")
 	out, err = h.run("server/init.sh", "", initParams("PORT=4000")...)
 	if err != nil {
 		t.Fatal(err)
@@ -329,4 +414,68 @@ func TestSetupAgainKeepsSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(out, "RCC_PUBLISH=4000:22", "bind=")
+	// The address users connect to, for the invites of every later command.
+	if _, err := h.run("server/init.sh", "", initParams("PUBLIC_HOST=cc.example.com")...); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = h.run("server/init.sh", "", initParams()...); err != nil {
+		t.Fatal(err)
+	}
+	check(out, "RCC_PUBLIC_HOST=cc.example.com", "host=cc.example.com")
+	invite := []string{"NAME=alice", "ID=0123456789abcdef", "PUB=" + testKey, "TTL=1"}
+	if out, err = h.run("server/user-invite.sh", "", invite...); err != nil {
+		t.Fatal(err)
+	}
+	check(out, "host=cc.example.com")
+	if out, err := h.run("server/init.sh", "", append(initParams("DATA="+h.data+"2"), "DIR="+h.dir+"2")...); err != nil ||
+		!strings.Contains(h.read(filepath.Join(h.dir+"2", ".env")), "RCC_IMAGE=srv:default\n") {
+		t.Errorf("a new server's image: %v %q", err, out)
+	}
+}
+
+// A second server on the host needs directories of its own: taking the first
+// one's over would leave its users behind.
+func TestSetupKeepsToItsServer(t *testing.T) {
+	if !exists("/dev/fuse") {
+		t.Skip("needs /dev/fuse")
+	}
+	h := newFakeHost(t, "alice")
+	env := h.read(filepath.Join(h.dir, ".env"))
+	for _, p := range [][]string{{"GW=two-gateway", "NET=two", "PORT=2223"}, {"DATA=" + h.data + "2"}} {
+		if _, err := h.run("server/init.sh", "", initParams(p...)...); err == nil || h.composeLog() != "" ||
+			h.read(filepath.Join(h.dir, ".env")) != env || !strings.Contains(h.stderr, "--install-dir") {
+			t.Errorf("%v took the server over: %v %q", p, err, h.stderr)
+		}
+	}
+	// In a directory of its own, but over the first one's data.
+	mounted := h.data + "/gateway/ssh"
+	h.write(filepath.Join(h.fake, "mounts", strings.ReplaceAll(mounted, "/", "_")), "gw\n")
+	second := append(initParams("GW=two-gateway", "NET=two", "DATA="+h.data), "DIR="+h.dir+"2")
+	if _, err := h.run("server/init.sh", "", second...); err == nil || !strings.Contains(h.stderr, "--data") {
+		t.Errorf("two servers share their data: %v %q", err, h.stderr)
+	}
+	// Its own name and data are no change, nor are any once it was removed.
+	if _, err := h.run("server/init.sh", "", initParams("GW=net-gateway", "NET=net", "DATA="+h.data)...); err != nil {
+		t.Error(err)
+	}
+	h.run("server/remove.sh", "", "PURGE=0")
+	os.RemoveAll(filepath.Join(h.fake, "mounts"))
+	if _, err := h.run("server/init.sh", "", initParams("GW=two-gateway", "NET=two")...); err != nil {
+		t.Error(err)
+	}
+}
+
+// A data directory given with a slash at its end, as servers have it from
+// older versions: Docker reports the mounts without the double slash.
+func TestDataDirWithSlash(t *testing.T) {
+	h := newFakeHost(t, "alice")
+	env := filepath.Join(h.dir, ".env")
+	h.write(env, strings.Replace(h.read(env), h.data+"\n", h.data+"/\n", 1))
+	h.run("server/update.sh", "", updateParams()...)
+	if out, err := h.run("server/update.sh", "", updateParams()...); err != nil || !strings.Contains(out, "uptodate=1") {
+		t.Errorf("never up to date: %v %q", err, out)
+	}
+	if out, err := h.run("server/init.sh", "", initParams("DATA="+h.data)...); err != nil {
+		t.Errorf("setup takes it for another directory: %v %q", err, out)
+	}
 }

@@ -134,7 +134,7 @@ func (a *Agent) handle(nc net.Conn) {
 		return
 	}
 
-	exit, err := a.run(c, &st, dir)
+	exit, err := a.run(c, nc, &st, dir)
 	if err != nil {
 		c.Write(proto.TError, []byte("rcc: "+err.Error()))
 		return
@@ -142,7 +142,8 @@ func (a *Agent) handle(nc net.Conn) {
 	c.WriteJSON(proto.TExit, exit)
 }
 
-func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, error) {
+// run runs st in dir. c is the shim's connection, which hangUp closes.
+func (a *Agent) run(c *proto.Conn, hangUp io.Closer, st *proto.Start, dir string) (*proto.Exit, error) {
 	var cmd *exec.Cmd
 	var err error
 	switch {
@@ -174,11 +175,6 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	cmd.Dir = dir
 	// RCC_NESTED: a claude the command runs is the local one (cli.asClaude).
 	cmd.Env = append(mergeEnv(os.Environ(), st.Env), "RCC_NESTED=1")
-	cmd.Stdout = stdout
-	cmd.Stderr = proto.ChunkWriter{C: c, T: proto.TStderr}
-	// Background jobs may keep stdout open forever; stop waiting for them
-	// shortly after the shell itself exits.
-	cmd.WaitDelay = time.Second
 	setProcessGroup(cmd)
 
 	var cwdFile string
@@ -202,10 +198,25 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 	if err != nil {
 		return nil, err
 	}
+	out := newOutput()
+	defer close(out.over)
+	outW, err := out.pipe(stdout)
+	if err != nil {
+		return nil, err
+	}
+	defer outW.Close()
+	errW, err := out.pipe(proto.ChunkWriter{C: c, T: proto.TStderr})
+	if err != nil {
+		return nil, err
+	}
+	defer errW.Close()
+	cmd.Stdout, cmd.Stderr = outW, errW
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	outW.Close()
+	errW.Close()
 	// The command leads its own session/process group (pgid == pid).
 	procjob.TrackGroup(cmd.Process.Pid)
 	a.logf("run pid=%d cwd=%s cmd=%s", cmd.Process.Pid, dir, summarize(st.Cmd))
@@ -224,6 +235,7 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 				if !ended.Load() {
 					signalGroup(cmd, "KILL")
 				}
+				hangUp.Close() // nor does it read: output waiting for it must not wait on
 				return
 			}
 			switch f.Type {
@@ -242,11 +254,18 @@ func (a *Agent) run(c *proto.Conn, st *proto.Start, dir string) (*proto.Exit, er
 		}
 	}()
 
-	werr := cmd.Wait()
-	if signalled.Load() && runtime.GOOS != "windows" { // there the signal ended the whole tree
-		signalGroup(cmd, "KILL") // told to end: also what ignored that
-	}
-	ended.Store(true)
+	var werr error
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		werr = cmd.Wait()
+		if signalled.Load() && runtime.GOOS != "windows" { // there the signal ended the whole tree
+			signalGroup(cmd, "KILL") // told to end: also what ignored that
+		}
+		ended.Store(true)
+	}()
+	out.send(exited)
+	<-exited // a command may close its output and go on
 	if flush != nil {
 		flush()
 	}

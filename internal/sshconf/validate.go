@@ -28,8 +28,8 @@ var (
 	jumpRe = regexp.MustCompile(`^[A-Za-z0-9_.@:\[\],+-]{1,255}$`)
 )
 
-// validHost checks a host name or IP address (IPv6 without brackets).
-func validHost(h string) error {
+// ValidHost checks a host name or IP address (IPv6 without brackets).
+func ValidHost(h string) error {
 	if ip := net.ParseIP(h); ip != nil && !strings.Contains(h, "%") {
 		return nil
 	}
@@ -86,7 +86,7 @@ func (s Server) validate() error {
 	if err := ValidUser(s.User); err != nil {
 		return err
 	}
-	if err := validHost(s.Host); err != nil {
+	if err := ValidHost(s.Host); err != nil {
 		return err
 	}
 	if err := validPort(s.Port); err != nil {
@@ -108,7 +108,7 @@ func (iv *Invite) check() error {
 	if err := ValidUser(iv.User); err != nil {
 		return err
 	}
-	if err := validHost(iv.Host); err != nil {
+	if err := ValidHost(iv.Host); err != nil {
 		return err
 	}
 	if err := validPort(iv.Port); err != nil {

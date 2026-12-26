@@ -30,6 +30,8 @@ PermitTTY no
 PermitUserEnvironment no
 # Sessions may only run rcc-gateway-cmd (self-service invite, host key).
 ForceCommand /usr/local/bin/rcc-gateway-cmd
+# It asks which key was used.
+ExposeAuthInfo yes
 
 ClientAliveInterval 15
 ClientAliveCountMax 4

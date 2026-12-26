@@ -6,6 +6,20 @@ import (
 	"remote-cc/internal/remote"
 )
 
+// An entry of an older version, which kept the path as it was typed, is the
+// same server.
+func TestRememberedPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	a := Config{Target: remote.Target{Dest: "root@a"}, InstallDir: "/opt/rcc/"}
+	remember(a)
+	a.InstallDir = "/opt/rcc"
+	remember(a)
+	if ks, err := loadKnown(); err != nil || len(ks) != 1 || ks[0].InstallDir != "/opt/rcc" {
+		t.Errorf("%v %+v", err, ks)
+	}
+}
+
 func TestRememberForget(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir())

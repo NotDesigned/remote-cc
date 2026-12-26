@@ -5,18 +5,24 @@ set -e
 list=/etc/remote-cc/gateway/users
 conf=/etc/ssh/sshd_gateway_users.conf
 touch "$list"
+# account NAME: make sure its Linux account is as it must be.
+account() {
+  if ! id "$1" >/dev/null 2>&1; then
+    # No group of its own: Debian has one named staff, users, video, …
+    # '*' is no password, but not "locked" (sshd refuses locked accounts).
+    useradd --no-create-home --home-dir / --shell /bin/sh -g nogroup -p '*' "$1" || return 1
+  fi
+  # A shell is needed to run the ForceCommand (rcc-gateway-cmd); sshd never
+  # runs anything else for these accounts. rcc <= 0.4.1 used nologin.
+  [ "$(getent passwd "$1" | cut -d: -f7)" = /bin/sh ] || usermod -s /bin/sh "$1" || return 1
+  [ "$(getent passwd "$1" | cut -d: -f6)" = / ] || usermod -d / "$1"   # no "Could not chdir" noise
+}
 tmp=$(mktemp)
 while IFS= read -r u; do
   case "$u" in ''|\#*) continue ;; esac
   printf '%s' "$u" | grep -Eq '^[a-z][a-z0-9-]{0,30}$' || { echo "rcc-gateway-sync: skipping invalid user name '$u'" >&2; continue; }
-  if ! id "$u" >/dev/null 2>&1; then
-    useradd --no-create-home --home-dir / --shell /bin/sh "$u"
-    usermod -p '*' "$u"          # no password, but not "locked" (sshd refuses locked accounts)
-  fi
-  # A shell is needed to run the ForceCommand (rcc-gateway-cmd); sshd never
-  # runs anything else for these accounts. rcc <= 0.4.1 used nologin.
-  [ "$(getent passwd "$u" | cut -d: -f7)" = /bin/sh ] || usermod -s /bin/sh "$u"
-  [ "$(getent passwd "$u" | cut -d: -f6)" = / ] || usermod -d / "$u"   # no "Could not chdir" noise
+  # One name without an account must not cost the others the gateway.
+  account "$u" || { echo "rcc-gateway-sync: no account for '$u': skipping it" >&2; continue; }
   printf 'Match User %s\n    PermitOpen rcc-%s:22\n' "$u" "$u" >> "$tmp"
 done < "$list"
 # Remove accounts of users no longer listed (only those we created: uid >= 2000).

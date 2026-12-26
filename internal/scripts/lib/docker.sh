@@ -17,12 +17,13 @@ docker compose version >/dev/null 2>&1 || { echo "rcc: the docker compose plugin
 # lock_server: from here on, no other admin command and not the pending-update
 # worker changes the server in $DIR. Held until the script ends.
 lock_server() {
-  command -v flock >/dev/null && [ -d "$DIR" ] || return 0
+  command -v flock >/dev/null || { echo "rcc: flock (util-linux) is missing on this host" >&2; exit 3; }
+  [ -d "$DIR" ] || return 0
   ( umask 077; : >> "$DIR/.lock" )
   exec 7>"$DIR/.lock"
   flock -n 7 || {
     echo "rcc: waiting for another remote-cc command on this server …" >&2
-    flock -w 900 7 || { echo "rcc: that command is still running; try again later" >&2; exit 3; }
+    flock -w "${LOCK_WAIT:-900}" 7 || { echo "rcc: that command is still running; try again later" >&2; exit 3; }
   }
 }
 
@@ -38,11 +39,15 @@ count() {
   echo "${c:-${1:-0}}"
 }
 
+# compose_dir CONTAINER: the dir of its compose project ("" when it has none or
+# does not exist).
+compose_dir() { docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$1" 2>/dev/null || true; }
+
 # owned_by CONTAINER DIR: fail unless CONTAINER is absent or was created by
 # the compose project in DIR. Never touch containers of other deployments or
 # unrelated projects.
 owned_by() {
-  wd=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$1" 2>/dev/null || true)
+  wd=$(compose_dir "$1")
   if [ -n "$wd" ] && [ "$wd" != "$2" ]; then
     echo "rcc: a container named $1 already exists and belongs to $wd; refusing to touch it (choose another name)" >&2
     exit 3
@@ -83,12 +88,18 @@ active_sessions() { in_container "$1" sh -c "$(count_sh)"'; echo $n' 2>/dev/null
 # shellcheck disable=SC2016 # expanded by the container's sh
 rcb_sessions() { in_container "$1" sh -c "$(count_sh)"'; echo $r' 2>/dev/null | count; }
 
-# Deferred updates. The update-pending mark of a user (users/NAME/) or of the
-# egress host (egress/) says that its container must be recreated from the
-# compose file next to it. It is set before that file changes and cleared once
-# the new container is up, so neither a failure nor a run cut short is lost.
-# Containers in use keep their mark; a worker on the host (server/pending.sh)
-# recreates them once nothing uses them any more.
+# Deferred updates. The update-pending mark of a user (users/NAME/), of the
+# egress host (egress/) or of the gateway (the install dir itself) says that
+# its container must be recreated from the compose file next to it. It is set
+# before that file changes and cleared once the new container is up, so neither
+# a failure nor a run cut short is lost. Containers in use keep their mark; a
+# worker on the host (server/pending.sh) recreates them once nothing uses them
+# any more.
+#
+# A script marks everything it will recreate and starts the worker before it
+# recreates the first: when the admin's connection goes away, the next write
+# to it ends docker compose or the script, wherever it is, and the worker,
+# which waits for the lock, does the rest.
 #
 # Inside a user container, /run/rcc-start.lock (flock) orders the two sides:
 # a session start (client/session.sh) holds it from its check until its
@@ -141,12 +152,26 @@ recreate_user() {
   fi
 }
 
-# renew_user NAME COMPOSE: give rcc-NAME the compose file COMPOSE and recreate
-# it, unless sessions run in it (and FORCE is not 1): then it stays pending.
-# Adds NAME to updated, pending or failed.
-renew_user() {
+# stage_user NAME COMPOSE: rcc-NAME is to be recreated from the compose file
+# COMPOSE.
+stage_user() {
   mark_pending "users/$1"
   printf '%s\n' "$2" | replace_file "$DIR/users/$1/compose.yml"
+}
+
+# data_owner: the gateway of another server whose data is $DATA, if there is
+# one; it fails when Docker does not tell.
+data_owner() {
+  do_names=$(docker ps -a --filter "volume=$DATA/gateway/ssh" --format '{{.Names}}') || return 1
+  for do_c in $do_names; do
+    [ "$(compose_dir "$do_c")" = "$DIR" ] || { echo "$do_c"; return 0; }
+  done
+}
+
+# renew_user NAME: recreate the staged rcc-NAME, unless sessions run in it (and
+# FORCE is not 1): then it stays pending. Adds NAME to updated, pending or
+# failed.
+renew_user() {
   if [ "${FORCE:-0}" = 1 ] || rn_n=$(claim_user "$1"); then
     if recreate_user "$1"; then updated="$updated $1"; else failed="$failed rcc-$1"; fi
   else
@@ -157,11 +182,19 @@ renew_user() {
 updated=""; pending=""; failed=""
 
 # user_current NAME COMPOSE IMAGE_ID: whether rcc-NAME already is what
-# renew_user would make it.
+# stage_user and renew_user would make it.
 user_current() {
   [ ! -f "$DIR/users/$1/update-pending" ] && [ "$(docker inspect -f '{{.Image}}' "rcc-$1" 2>/dev/null)" = "$3" ] &&
     [ "$2" = "$(cat "$DIR/users/$1/compose.yml" 2>/dev/null)" ] && [ "$(compose_project "rcc-$1")" = "rcc-$1" ] &&
     [ "$(egress_src "rcc-$1")" = "$DATA/egress/users/$1" ]
+}
+
+# recreate_gateway: replace the gateway with a container from its compose file.
+# It keeps no session state and its host keys live in <data>/gateway/ssh, so
+# sessions passing through it reconnect to the new one by themselves.
+recreate_gateway() {
+  mark_pending .
+  (cd "$DIR" && docker compose up -d --force-recreate >&2) && rm -f "$DIR/update-pending"
 }
 
 # recreate_egress: replace the egress host with a container from its compose
@@ -180,8 +213,10 @@ egress_busy() {
   echo "$eb"
 }
 
-# any_pending: whether a user (in the list) or the egress host is pending.
+# any_pending: whether the gateway, a user (in the list) or the egress host is
+# pending.
 any_pending() {
+  [ ! -f "$DIR/update-pending" ] || return 0
   [ ! -f "$DIR/egress/update-pending" ] || return 0
   for ap_n in $(user_names); do [ ! -f "$DIR/users/$ap_n/update-pending" ] || return 0; done
   return 1
@@ -222,9 +257,10 @@ wait_up() {
 # the host's own files. Their files are read and written inside the container
 # (docker exec), where a symlink reaches only that container's own files.
 
-# valid_name NAME: a server user name (names become paths below $DATA).
+# valid_name NAME: a server user name (names become paths below $DATA). The
+# gateway never lets root in.
 valid_name() {
-  case "$1" in ''|[!a-z]*|*[!a-z0-9-]*) return 1 ;; esac
+  case "$1" in ''|root|[!a-z]*|*[!a-z0-9-]*) return 1 ;; esac
   [ ${#1} -le 31 ]
 }
 
@@ -252,8 +288,9 @@ replace_file() {
 # planted there (mv -T: also one to a directory) instead of following it.
 set_users() { replace_file "$DATA/gateway/etc/users" "$DATA"; }
 
-# running CONTAINER: whether it is running.
-running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
+# running CONTAINER: whether it is running. Docker also calls one that ends
+# again and again "running" while it waits to start it once more.
+running() { [ "$(docker inspect -f '{{.State.Running}} {{.State.Restarting}}' "$1" 2>/dev/null)" = "true false" ]; }
 
 # compose_project CONTAINER: its compose project ("" when it has none or does
 # not exist; never fails, so a missing container is no error under set -e).
@@ -271,8 +308,9 @@ pull_image() {
   image_id "$1"
 }
 
-# claude_version CONTAINER: what its claude --version says.
-claude_version() { in_container "$1" claude --version 2>/dev/null | head -c 80 | head -1 | tr -cd '[:print:]'; }
+# claude_version CONTAINER: what its claude --version says, as printable ASCII
+# (busybox's tr knows no [:print:]).
+claude_version() { in_container "$1" claude --version 2>/dev/null | head -c 80 | head -1 | tr -cd ' -~'; }
 
 # env_set FILE KEY VALUE: make KEY=VALUE the one KEY line of the .env file
 # FILE (left as it is when it has that exact line). KEY is a fixed name.
@@ -335,7 +373,12 @@ count_keys() {
   in_container "$1" sh -c '{ grep -v rcc-invite- "$1" || true; } | grep -c " " || true' sh "$userkeys" 2>/dev/null | count -
 }
 
-# load_server: read the multi-user deployment in $DIR into DATA IMAGE PORT GW NET.
+# clean_path: the path on stdin in the form Docker reports it in. .env may hold
+# one as it was typed (rcc <= 0.11).
+clean_path() { sed 's#//*#/#g; s#\(.\)/$#\1#'; }
+
+# load_server: read the multi-user deployment in $DIR into DATA IMAGE PORT GW
+# NET PUBLIC_HOST ("": the address the admin uses).
 # shellcheck disable=SC2034 # the variables are for the calling script
 load_server() {
   if [ ! -f "$DIR/multi-user" ]; then
@@ -346,11 +389,12 @@ load_server() {
     fi
     exit 3
   fi
-  DATA=$(sed -n 's/^RCC_DATA=//p' "$DIR/.env")
+  DATA=$(sed -n 's/^RCC_DATA=//p' "$DIR/.env" | clean_path)
   IMAGE=$(sed -n 's/^RCC_IMAGE=//p' "$DIR/.env")
   PORT=$(sed -n 's/^RCC_PORT=//p' "$DIR/.env"); PORT=${PORT:-2222}
   GW=$(sed -n 's/^RCC_GATEWAY=//p' "$DIR/.env"); GW=${GW:-remote-cc-gateway}
   NET=$(sed -n 's/^RCC_NETWORK=//p' "$DIR/.env"); NET=${NET:-remote-cc}
+  PUBLIC_HOST=$(sed -n 's/^RCC_PUBLIC_HOST=//p' "$DIR/.env")
   [ -n "$DATA" ] || { echo "rcc: $DIR/.env has no RCC_DATA" >&2; exit 3; }
   mkdir -p "$DATA/invites"; chmod 755 "$DATA/invites"
 }

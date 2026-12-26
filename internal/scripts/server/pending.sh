@@ -1,22 +1,25 @@
 # shellcheck shell=sh
 # The pending-update worker (see "Deferred updates" in lib/docker.sh): runs
 # in the background on the host, started by server update. Every few
-# seconds it recreates each pending user container once no session runs in
-# it, and the egress host once no --rcb session runs; it exits when nothing
-# is pending.
+# seconds it recreates the gateway if it is pending, each pending user
+# container once no session runs in it, and the egress host once no --rcb
+# session runs; it exits when nothing is pending.
 : "${DIR:?}"
+# shellcheck disable=SC2034 # read by lock_server
+LOCK_WAIT=86400   # the update that started it may take long
 load_server
 cd "$DIR" || exit 3
-if command -v flock >/dev/null; then
-  exec 8>"$DIR/pending-worker.lock"
-  flock -n 8 || exit 0   # another worker runs
-fi
+exec 8>"$DIR/pending-worker.lock"
+flock -n 8 || exit 0   # another worker runs
 # Each round holds the server's lock, also while it finds that nothing is
 # pending and exits: nobody marks anything in between.
 say() { echo "$(date '+%F %T') $*"; }
 while :; do
   lock_server
   retry=0
+  if [ -f update-pending ]; then
+    if recreate_gateway; then say "gateway: updated"; else say "gateway: recreating failed; will retry"; retry=1; fi
+  fi
   for n in $(user_names); do
     [ -f "users/$n/update-pending" ] || continue
     # Cheap first look: a session daemon's process in the container.

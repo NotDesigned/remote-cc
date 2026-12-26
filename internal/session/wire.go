@@ -259,7 +259,7 @@ func attachHello(link *resume.Conn, tr io.ReadWriteCloser, token string) (<-chan
 }
 
 // sayHello says hello on a new connection and waits up to limit for the
-// answer: the connection is through to the daemon. The resume handshake is
+// answer (resume.ErrSilent): the connection is through to the daemon. The resume handshake is
 // next on the returned connection.
 func sayHello(tr io.ReadWriteCloser, token string, limit time.Duration) (io.ReadWriteCloser, error) {
 	h := &helloReply{ReadWriteCloser: tr}
@@ -268,7 +268,9 @@ func sayHello(tr io.ReadWriteCloser, token string, limit time.Duration) (io.Read
 	if err == nil {
 		err = h.answer()
 	}
-	t.Stop()
+	if !t.Stop() {
+		err = fmt.Errorf("%w for %v after connecting", resume.ErrSilent, limit)
+	}
 	if err != nil {
 		tr.Close()
 		return nil, err

@@ -3,7 +3,7 @@
 # server whose only user NAME is the previous owner: same data and port, and
 # the server's host key moves to the gateway so known_hosts entries stay
 # valid. Rolls back to the single deployment on failure.
-: "${DIR:?}" "${NAME:?}" "${IMAGE:?}" "${FORCE:?}" "${GW:?}" "${NET:?}" "${COMPOSE_GW_B64:?}" "${COMPOSE_USER_B64:?}"
+: "${DIR:?}" "${NAME:?}" "${IMAGE:?}" "${FORCE:?}" "${GW:?}" "${NET:?}" "${PUBLIC_HOST?}" "${COMPOSE_GW_B64:?}" "${COMPOSE_USER_B64:?}"
 valid_name "$NAME" || { echo "rcc: invalid user name $NAME" >&2; exit 2; }
 lock_server
 if [ ! -f "$DIR/compose.yml" ] || [ ! -f "$DIR/.env" ]; then echo "rcc: no remote-cc deployment in $DIR" >&2; exit 3; fi
@@ -79,7 +79,7 @@ umask 022
   chmod 755 "$DATA/keys" "$DATA/keys/$NAME" && chmod 644 "$DATA/keys/$NAME/authorized_keys" &&
   echo "$NAME" > "$DATA/gateway/etc/users" &&
   printf '%s' "$COMPOSE_GW_B64" | base64 -d > "$DIR/compose.yml" &&
-  printf 'RCC_PORT=%s\nRCC_PUBLISH=%s\nRCC_DATA=%s\nRCC_IMAGE=%s\nRCC_GATEWAY=%s\nRCC_NETWORK=%s\n' "$PORT" "$PUBLISH" "$DATA" "$IMAGE" "$GW" "$NET" > "$DIR/.env" && echo "COMPOSE_PROJECT_NAME=$NET" >> "$DIR/.env" &&
+  printf 'RCC_PORT=%s\nRCC_PUBLISH=%s\nRCC_DATA=%s\nRCC_IMAGE=%s\nRCC_GATEWAY=%s\nRCC_NETWORK=%s\nRCC_PUBLIC_HOST=%s\n' "$PORT" "$PUBLISH" "$DATA" "$IMAGE" "$GW" "$NET" "$PUBLIC_HOST" > "$DIR/.env" && echo "COMPOSE_PROJECT_NAME=$NET" >> "$DIR/.env" &&
   touch "$DIR/multi-user" &&
   printf '%s' "$COMPOSE_USER_B64" | base64 -d > "$DIR/users/$NAME/compose.yml" &&
   printf 'RCC_NAME=rcc-%s\nRCC_DATA=%s\nRCC_KEYS=%s\nRCC_IMAGE=%s\nRCC_NETWORK=%s\nRCC_EGRESS_DIR=%s\n' "$NAME" "$u" "$DATA/keys/$NAME" "$IMAGE" "$NET" "$DATA/egress/users/$NAME" > "$DIR/users/$NAME/.env" && echo "COMPOSE_PROJECT_NAME=rcc-$NAME" >> "$DIR/users/$NAME/.env" &&

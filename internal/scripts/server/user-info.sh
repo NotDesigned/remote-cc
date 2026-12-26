@@ -7,5 +7,6 @@ valid_name "$NAME" || { echo "rcc: invalid user name $NAME" >&2; exit 2; }
 # The host keys are read inside the containers (see lib/docker.sh).
 ensure_up "$GW"; ensure_up "rcc-$NAME"
 echo "port=$PORT"
+echo "host=$PUBLIC_HOST"
 echo "gwkey=$(hostkey "$GW")"
 echo "ukey=$(hostkey "rcc-$NAME")"

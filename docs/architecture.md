@@ -30,6 +30,7 @@ Claude Code 的工具分两类，所以只替换 shell 不够：
 
 - **会话守护进程**：每个会话一个，脱离 ssh 会话运行（`setsid`），claude 和 sshfs 都挂在它下面，所以断线不会结束它们。它监听运行目录里的两个 socket：`session.sock` 供 remote-cc 连接（经 `rcc-shim __rcc-dial`，它只把 ssh 的 stdin/stdout 接到这个 socket 上），`s` 供 rcc-shim 发命令。
 - **一条通道上的几种流**：remote-cc 和守护进程之间是一条可续接字节流（`internal/resume`），上面用 yamux 分出多条流：终端（claude 的伪终端，带窗口尺寸和退出码；电脑上的 stdin 或 stdout 不是终端时改为 claude 的 stdin、stdout、stderr 三条管道，见下文「一次会话」）、文件（sshfs 的 SFTP；`--add-dir` 的每个目录再一条），每条命令一条流，以及转发端口上的每个连接一条流（见下文「代替 claude」）。
+- **慢线路上按键不等输出**：所有流排在同一条字节流里，命令输出很多、上行又慢时，后面的按键要等前面的数据全部送走，而光是 ssh 就能先收下 2 MiB。所以 `internal/resume` 按实测的往返时间和确认速度，只让线路大约 0.2 秒能送完的数据在途中（`pace.go`）；快的或往返长的线路不受限制。
 - **文件**：`sshfs -o slave` 用 stdin/stdout 跑 SFTP 协议，remote-cc 用自己进程内的 SFTP 服务回答，所以电脑上不需要 sshd，也不需要 sftp-server（「反向 sshfs」）。SFTP 服务只暴露项目目录（按路径校验，拒绝 `..` 越界），这是防误操作，不是安全边界。
 - **命令**：rcc-shim 连到守护进程的命令 socket，守护进程为它开一条流，电脑上的命令服务执行。连接要带这个会话的一次性 token。
 - **ssh 连接复用**：Linux 和 macOS 上，同一个目标的 ssh 调用经 ControlMaster 复用一条连接；这条连接在最后一次使用后保留 10 分钟（`internal/remote` 的 `MasterPersist`），下一次启动或命令不用重新握手。这条连接可能已经失效却还在（电脑睡眠或换了网络），ssh 要等约 50 秒才放弃它：所以经它的探测 4 秒内没有回答，就让它不再接受新的 ssh 调用（`ssh -O stop`，它上面已有的会话照常进行），重新连接。探测用的 ssh 会话在输出事实之后不退出，接着运行会话的启动脚本（经 stdin 送过去），会话不用再开一个 ssh 通道；Windows 自带的 OpenSSH 不支持复用，因此一次会话只建立一条连接。
@@ -53,7 +54,7 @@ Claude Code 的工具分两类，所以只替换 shell 不够：
 3. **启动会话**：一次 ssh 调用运行 `internal/scripts/client/session.sh`：清理以前留下的运行目录，在 umask 077 下创建 `~/.cache/rcc/run/<id>/`，写入启动脚本，启动守护进程，然后在同一个 ssh 通道上连到它。remote-cc 先发 token（守护进程写进运行目录，不出现在命令行里），再同时开文件流和终端流。
 4. **守护进程**：收到文件流就在私有挂载命名空间里启动 sshfs；挂载点（和 `--add-dir` 的目录）就绪后，在伪终端里运行启动脚本（`launch.sh`），它设置 `CLAUDE_CODE_SHELL_PREFIX` 等变量，进入 Claude Code 的工作目录（默认是项目目录）后 `exec claude`。`--` 之后的参数交给 claude，其中写着电脑上的文件的，先由 remote-cc 读出来，守护进程写进运行目录，参数改为指向这份（`internal/client/args.go`）。电脑的终端切到 raw 模式，按键和窗口尺寸经终端流传过去，`TERM` 和 locale 变量也一起带过去。
 5. **没有终端时**：电脑上的 stdin 或 stdout 不是终端时，守护进程不开伪终端，claude 的 stdin、stdout、stderr 是三条管道，分别对应终端流上不同的帧：字节原样传递，stdout 和 stderr 分开，电脑上 stdin 的结束会关闭 claude 的 stdin；电脑上的 stdin 是终端时，claude 的 stdin 是 `/dev/null`（不然它会一直等 stdin 结束）。SIGINT、SIGTERM、SIGHUP 原样发给 claude 的进程组，断线期间收到时放弃重连。电脑上的 stdout 写不进去时（读者已退出），守护进程关闭 claude 的 stdout，claude 收到和本地一样的错误。claude 退出后，守护进程把管道里剩下的输出发完再发退出码（后台子进程占着管道却不写时，最多等 1 秒）。
-6. **结束**：claude 退出后，守护进程把退出码发给 remote-cc，等它确认后结束 sshfs，删除运行目录；挂载点是容器里的空目录，留着不删，因为在这里删除会卸掉同一项目另一个会话的挂载；remote-cc 收到退出码就不再另外执行清理脚本。有终端时，remote-cc 收到 SIGTERM、SIGHUP 时让守护进程给 claude 发 SIGHUP，再走同一条路径。
+6. **结束**：claude 退出后，守护进程把退出码发给 remote-cc，等它确认后结束 sshfs，删除运行目录；挂载点是容器里的空目录，留着不删，因为在这里删除会卸掉同一项目另一个会话的挂载；remote-cc 收到退出码就不再另外执行清理脚本。有终端时，remote-cc 收到 SIGTERM、SIGHUP 时让守护进程给 claude 发 SIGHUP，再走同一条路径；70 秒后 claude 还没退出（它的 SessionEnd hooks 最多可以运行 60 秒），就强制结束它。
 
 容器里的脚本统一以 base64 交给 `sh -c` 执行，不依赖登录 shell 是 bash、zsh 还是 fish。shim 按内容寻址存放在 `~/.cache/rcc/shims/<sha256>/`，不同版本的 remote-cc 不会互相覆盖，30 天没用过的版本会被清理（`internal/scripts/client/session.sh`）。
 
@@ -63,9 +64,10 @@ remote-cc 和守护进程之间的字节流可以换底下的 ssh 连接（`inte
 
 - 两边都保留已经发出、对方还没确认收到的数据。接上新连接时，两边先说自己总共收到了多少字节，各自丢掉对方已有的部分，再补发其余的。每个字节恰好送达一次，顺序不变。所以断线时正在执行的命令、正在进行的文件读写和终端输出，重连后都接着进行；断线期间新发起的命令和按键排队，重连后送达。
 - 两边每 5 秒发一次心跳。收不到对方任何数据 15 秒后（`session.DefaultQuietAfter`），remote-cc 先让共享的 ssh 主连接不再接受新调用（`ssh -O stop`，不结束它），再另建一条新连接；守护进程在新连接上回答之后，新连接接替旧连接，屏幕上什么都不显示；再过 5 秒仍然没有接上，才显示一行状态（同下）。旧连接在此之前照常使用：丢包严重的线路上（丢包 5%、往返偶尔 1 秒），TCP 重传的等待一次比一次长，常常停顿 15 秒以上之后又恢复，以前这时就断开重连，重连在同一条线路上还要再握手好几秒。45 秒收不到任何数据才判定断线（`resume.DefaultDeadAfter`），能发现对方被冻结、连接却没断的情况。ssh 本身用 `ServerAliveInterval=10`、`ServerAliveCountMax=4`（约 50 秒），不比这更早放弃。电脑的网络地址变了（换 Wi-Fi、开关 VPN）、电脑睡眠醒来、或者本进程卡住超过 1 秒（电脑负载太高，对方的心跳可能还没读）时，不直接判定，而是发一个要求对方立即回答的探测，5 秒没有回答才判定断线；本进程读得慢、对方的数据排队等着时也不算沉默。
-- 判定断线后，remote-cc 立即重连第一次，之后按 1、2、4、8、10 秒的间隔重试，网络地址变化时不再等待（每次连接最多等 15 秒、握手最多 20 秒），连上后经 `dial.sh` 接回同一个守护进程。因为没有收到任何数据而断线时，共享的 ssh 主连接多半也断了，先结束它，免得新连接在它上面再等约 50 秒。按 Ctrl-C 放弃重连。
+- 判定断线后，remote-cc 立即重连第一次，之后按 1、2、4、8、10 秒的间隔重试，网络地址变化时不再等待（每次连接最多等 15 秒、握手最多 20 秒），连上后经 `dial.sh` 接回同一个守护进程。因为没有收到任何数据而断线时，共享的 ssh 主连接多半也断了，先结束它，免得新连接在它上面再等约 50 秒。一次重连连上了却收不到回答时（网络又断了），它建的主连接同样不再承载下一次重连。按 Ctrl-C 放弃重连（Claude Code 打开扩展按键后，终端把它发成 `CSI 99;5u` 或 `CSI 27;5;99~`，同样认得）。
 - 终端：字节流原样续上，所以屏幕和断线前一样，重连本身不需要重画。断线超过 1 秒时 remote-cc 在光标所在的行显示一行状态（不换行、比终端窄），之后有任何输出或重连成功时先擦掉它，再请守护进程把伪终端的高度临时减一行再改回来，让 claude 重画界面。宽度不能变：Claude Code 的界面（Ink）按上次输出的行数擦除旧画面，宽度一变折行就变，或者多出一个换行，旧画面就会留在屏幕上。
 - 没有连接时守护进程保留会话 10 分钟（`internal/session` 的 `DefaultGrace`），超时后结束 claude 和 sshfs 并清理。会话已经结束时，`dial.sh` 回答「the session on the server has ended」，remote-cc 不再重试。
+- 会话结束而 claude 没能自己复原终端时（放弃重连、会话已在服务器上结束、claude 被强制结束），remote-cc 代它关掉它可能打开过的终端模式（`internal/session/status.go` 的 `resetTerminal`），再打印最后一行。
 
 ## 命令通道
 
@@ -73,7 +75,7 @@ Claude Code 支持环境变量 `CLAUDE_CODE_SHELL_PREFIX`：设置后，它把�
 
 1. 把命令串、cwd 和 Claude 为命令设置的变量（`CLAUDE*`、`TERM` 等）发给电脑，还有 shim 的环境比它的父进程启动时多出或改动的变量：Claude Code 经前缀直接启动 stdio MCP 服务器时，父进程就是 Claude Code，这就是服务器配置里的 `env`；在 shell 下（Bash、hooks）几乎没有。容器的 PATH、HOME 不带过去；登录凭据（`CLAUDE_CODE_OAUTH_TOKEN`、`ANTHROPIC_API_KEY` 等，`internal/shim/shim.go` 的 `secretEnv`）任何会话都不带过去。
 2. 改写命令：去掉加载容器 shell 快照的那一句（电脑上用自己的环境）；Claude 用来追踪 cwd 的 `pwd -P >| <文件>` 改为在电脑上记录，执行完由 shim 写回容器里的原路径。因为是同路径挂载，电脑上的 cwd 在容器里同样有效。
-3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），命令还在运行时 shim 断开，电脑上就结束整个进程组；命令正常结束后，它留在后台的进程（`&`）保留到会话结束（Windows 除外）。命令失败、又写了只在容器里才有的配置目录路径时，shim 在 stderr 末尾加一行，说明这个文件在服务器上、要用 Read 打开。
+3. 实时转发 stdout、stderr 和 stdin，用相同的退出码退出；SIGINT、SIGTERM、SIGHUP 原样转发（Windows 上没有信号，任何一个都结束整个进程树），命令还在运行时 shim 断开，电脑上就结束整个进程组；输出全部送到之后才发退出码，线路再慢也不截断。命令正常结束后，它留在后台的进程（`&`）保留到会话结束（Windows 除外）；它之后的输出由电脑读走并丢弃，不会让它因为没有读者而退出。命令失败、又写了只在容器里才有的配置目录路径时，shim 在 stderr 末尾加一行，说明这个文件在服务器上、要用 Read 打开。
 
 4. 让 Claude Code 自带的 rm 检查（拒绝删除主目录、系统目录等）在电脑上起作用：它是容器里的一个脚本，随会话的第一条命令发到电脑，存在这个会话的临时目录里，保护的主目录换成电脑上的。Windows 上没有这一项。
 
@@ -119,7 +121,7 @@ remote-cc 以 `claude` 为程序名运行时（`remote-cc claude install` 放的
 ## 服务器布局
 
 - **一个镜像**：网关和用户容器用同一个镜像（`deploy/Dockerfile`，debian-slim 加 openssh-server、sshfs、fuse3、git 和固定版本的 Claude Code），靠 `RCC_ROLE=gateway` 区分角色。Claude Code 的自动更新经 managed settings 关闭。
-- **网关**：标准 OpenSSH，独占唯一的对外端口。`rcc-gateway-sync` 按服务器用户名单维护网关上的 Linux 账号，每个账号只有 `PermitOpen rcc-<用户名>:22`，不能分配 TTY，也不能做其他转发。账号唯一能执行的程序是 `rcc-gateway-cmd`，它只能读网关的主机公钥，以及为调用者自己登记设备邀请码（经 sudo 调用 `rcc-self-invite`，sudoers 只放行这一个程序）。
+- **网关**：标准 OpenSSH，独占唯一的对外端口。`rcc-gateway-sync` 按服务器用户名单维护网关上的 Linux 账号，每个账号只有 `PermitOpen rcc-<用户名>:22`，不能分配 TTY，也不能做其他转发。账号唯一能执行的程序是 `rcc-gateway-cmd`，它只能读网关的主机公钥，以及为调用者自己登记设备邀请码（经 sudo 调用 `rcc-self-invite`，sudoers 只放行这一个程序；只有用已登记设备的密钥登录才行，邀请码里的一次性密钥不能再要一条邀请码）。
 - **用户容器**：每个服务器用户一个容器 `rcc-<用户名>`，挂在私有网络上，没有发布的端口。它只挂载自己的数据目录、公钥文件和出口主机 socket 目录。sshd 只允许密钥登录。会话不用任何转发，终端、文件和命令都走那一条 ssh 通道（见上文「两条通道」）。
 - **反向转发**：用户容器的 sshd 仍然只放行 unix socket 的反向转发，供 0.7.0 以前的 remote-cc 和手动调试 `remote-cc serve` 使用（见 [CHANGELOG.md](../CHANGELOG.md)）。设置是 `AllowTcpForwarding remote` 加 `PermitListen none`，因为 `AllowTcpForwarding no` 会连 unix socket 的反向转发一起拒绝。
 - **公钥**：每个服务器用户的公钥在宿主机上只有一份。网关只读地挂载它用于认证；用户容器也用它认证，所以即使绕过网关的路由，别人的容器也不接受这把密钥。
@@ -127,9 +129,9 @@ remote-cc 以 `claude` 为程序名运行时（`remote-cc claude install` 放的
 - **compose 项目名**：每个容器显式使用项目名 `rcc-<用户名>`，网关使用实例的网络名；所有操作前检查同名容器是否属于本实例，从不使用 `--remove-orphans`。
 - **更新不断会话**（操作见 [deploy/README.md](../deploy/README.md#更新)）：
   - 网关不保存会话状态，主机密钥在数据目录里，重建后指纹不变；经过它的会话像普通断线一样自动连上新网关，所以 `server update` 有会话时也照样重建网关。
-  - 每次重建前先在宿主机上写待更新标记，再写新的 compose 文件，新容器起来后才删掉标记。所以重建失败或脚本中途断开都不会被忘记，下一次 `server update` 接着做。
+  - 每次重建前先在宿主机上写待更新标记，再写新的 compose 文件，新容器起来后才删掉标记。所以重建失败或脚本中途断开都不会被忘记。
   - 用户容器里有会话时不重建，标记留着，新会话启动时提示一行。出口主机同理，只在有 `--rcb` 会话时推迟。
-  - 宿主机上的后台进程（`pending-worker.sh`，有 systemd 时是临时单元 `rcc-pending-<实例名>`）每 5 秒看一次，容器里没有会话了就重建它，失败的过一分钟再试，全部完成后退出。电脑上的 remote-cc 碰不到宿主机，所以这件事不能靠会话本身。
+  - 宿主机上的后台进程（`pending-worker.sh`，有 systemd 时是临时单元 `rcc-pending-<实例名>`）每 5 秒看一次，容器里没有会话了就重建它，失败的过一分钟再试，全部完成后退出。管理命令先给所有要重建的容器写好标记、启动后台进程，再开始重建；后台进程等管理命令的锁（`<安装目录>/.lock`），所以管理员的连接中途断开时，剩下的由它接着做完。电脑上的 remote-cc 碰不到宿主机，所以这件事不能靠会话本身。
   - 竞争：会话启动（`client/session.sh`）从检查到守护进程起来之间持有容器里的 `/run/rcc-start.lock`；重建前在同一把锁下数会话，为零才写 `/run/rcc-updating`，之后启动的会话被挡回，电脑上的 remote-cc 提示一行，等新容器起来后在新容器上启动。`/run` 不随容器保留，标记随重建消失。
 
 <a id="egress"></a>
@@ -151,8 +153,8 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **命名空间**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间，各有自己的 Mihomo，不同服务器用户即使用同一个节点也不共用连接和 DNS 缓存。命名空间里唯一的默认路由是连到节点的 Mihomo TUN；只有 Mihomo 自己的连接（带路由标记）能用通往外网的 veth，防火墙拒绝其他一切，所以 Mihomo 停止时命名空间没有任何出口，不会退回直连。DNS 由 TUN 接管，经节点解析；IPv6 只允许 Mihomo 自己使用（`internal/egress/netns.go`）。数量上限见 [deploy/README.md](../deploy/README.md#egress-host)。
 - **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、WebFetch、http 类 MCP 服务器和遥测都只能经节点出网。Bash 命令、hooks、stdio MCP 服务器和文件照常在电脑上，用电脑的网络，登录凭据不带过去（见上文[命令通道](#命令通道)）。`--rcb` 会话不转发电脑上的端口（见下文「代替 claude」）：claude 所在的命名空间里只有通往节点的路。
 - **socket**：每个用户容器只挂载自己的 `<数据目录>/egress/users/<用户名>`。socket 先在只有 `rcc-egress` 能写的目录里建好，再移进去，用户放进去的符号链接不会被跟随。每个用户同时只处理有限个请求（`internal/egress/sockets.go` 的 `maxRequests`），多的排队。
-- **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
-- 会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、为新节点腾位置时被停止，或出口主机重启。
+- **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确（包括它前面的反向代理自己返回的 403、404 页面）时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
+- **何时停止**：会话在运行期间一直不关闭向 `rcc-egress` 要命名空间的那个连接，所以 `rcc-egress` 知道哪些命名空间有会话在用（0.11 及更早的 remote-cc 要到后就关闭，它的会话按运行 24 小时算）。会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、到达数量上限时为别人腾位置、这个服务器用户被移除，或出口主机重启。
 
 ## 安全模型
 

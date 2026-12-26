@@ -97,3 +97,15 @@ func TestIDELocksWindows(t *testing.T) {
 		t.Errorf("another directory: %v", locks)
 	}
 }
+
+// An editor may listen on ::1 only.
+func TestListeningIPv6(t *testing.T) {
+	l, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 here: %v", err)
+	}
+	defer l.Close()
+	if !listening(l.Addr().(*net.TCPAddr).Port) {
+		t.Error("not found")
+	}
+}

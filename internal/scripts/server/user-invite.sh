@@ -20,6 +20,7 @@ printf 'restrict,port-forwarding,permitopen="rcc-%s:22",expiry-time="%s" %s rcc-
 printf 'restrict,command="/usr/local/bin/rcc-enroll %s",expiry-time="%s" %s rcc-invite-%s\n' "$ID" "$exp" "$PUB" "$ID" |
   add_user_keys "$NAME"
 echo "port=$PORT"
+echo "host=$PUBLIC_HOST"
 echo "exp=$exp"
 echo "gwkey=$(hostkey "$GW")"
 echo "ukey=$(hostkey "rcc-$NAME")"
