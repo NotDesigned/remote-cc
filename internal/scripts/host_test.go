@@ -152,7 +152,7 @@ func TestUpdateMakesMissingContainers(t *testing.T) {
 			h.sh = shell
 			os.RemoveAll(filepath.Join(h.fake, "c/rcc-"+missing))
 			out, err := h.run("server/update.sh", "", updateParams()...)
-			if err != nil || !strings.Contains(out, "updated="+missing+"\n") {
+			if err != nil || !strings.Contains(out, "updated="+missing+"\n") || !strings.Contains(out, "after=2.0.0\n") {
 				t.Errorf("%s, no rcc-%s: %v %q", shell, missing, err, out)
 			}
 		}

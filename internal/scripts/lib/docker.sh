@@ -273,8 +273,9 @@ pull_image() {
   image_id "$1"
 }
 
-# claude_version CONTAINER: what its claude --version says.
-claude_version() { in_container "$1" claude --version 2>/dev/null | head -c 80 | head -1 | tr -cd '[:print:]'; }
+# claude_version CONTAINER: what its claude --version says, as printable ASCII
+# (busybox's tr knows no [:print:]).
+claude_version() { in_container "$1" claude --version 2>/dev/null | head -c 80 | head -1 | tr -cd ' -~'; }
 
 # env_set FILE KEY VALUE: make KEY=VALUE the one KEY line of the .env file
 # FILE (left as it is when it has that exact line). KEY is a fixed name.
