@@ -15,11 +15,12 @@ type slowLink struct {
 	net.Conn
 	perSec atomic.Int64
 	delay  time.Duration
-	taken  chan []byte // 32 KiB each at most
+	taken  chan []byte
+	room   chan struct{} // one for each KiB it still takes
 }
 
 func newSlowLink(c net.Conn, perSec int, delay time.Duration) *slowLink {
-	l := &slowLink{Conn: c, delay: delay, taken: make(chan []byte, 64)}
+	l := &slowLink{Conn: c, delay: delay, taken: make(chan []byte, 1<<16), room: make(chan struct{}, 2<<10)}
 	l.perSec.Store(int64(perSec))
 	type sent struct {
 		p  []byte
@@ -34,6 +35,9 @@ func newSlowLink(c net.Conn, perSec int, delay time.Duration) *slowLink {
 			}
 			free = free.Add(time.Duration(len(p)) * time.Second / time.Duration(l.perSec.Load()))
 			time.Sleep(time.Until(free))
+			for range (len(p) + 1023) >> 10 {
+				<-l.room
+			}
 			under <- sent{p, free.Add(delay)}
 		}
 	}()
@@ -50,7 +54,11 @@ func newSlowLink(c net.Conn, perSec int, delay time.Duration) *slowLink {
 
 func (l *slowLink) Write(p []byte) (int, error) {
 	for off := 0; off < len(p); off += 32 << 10 {
-		l.taken <- bytes.Clone(p[off:min(off+32<<10, len(p))])
+		part := p[off:min(off+32<<10, len(p))]
+		for range (len(part) + 1023) >> 10 {
+			l.room <- struct{}{}
+		}
+		l.taken <- bytes.Clone(part)
 	}
 	return len(p), nil
 }
@@ -114,14 +122,16 @@ func keyBehindOutput(t *testing.T, before int) {
 		}
 	}()
 	time.Sleep(3 * time.Second)
+	limit := time.Second
 	if before != 2<<20 {
+		limit = 1500 * time.Millisecond // half as fast; 2 s if all that ssh takes were under way
 		setRate(1 << 20)
 		time.Sleep(4 * time.Second)
 	}
 	for range 5 {
 		start := time.Now()
 		a.Write([]byte("k"))
-		if d := (<-arrived).Sub(start); d > time.Second {
+		if d := (<-arrived).Sub(start); d > limit {
 			t.Errorf("the key took %v", d.Round(time.Millisecond))
 		}
 	}
