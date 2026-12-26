@@ -70,7 +70,7 @@ if [ -n "$ename" ]; then
     [ "$egress_new" = "$(cat egress/compose.yml 2>/dev/null)" ]; } || egress_changed=1
 fi
 if [ "$gw_changed" = 0 ] && [ -z "$changed" ] && [ "$egress_changed" = 0 ]; then echo "uptodate=1"; exit 0; fi
-ids() { for c in $containers; do docker inspect -f '{{.Id}}' "$c" 2>/dev/null; done; }
+ids() { for c in $containers; do docker inspect -f '{{.Id}}' "$c" 2>/dev/null || true; done; }   # some may be missing
 ids0=$(ids)
 # The gateway is recreated even while sessions run: it keeps no session
 # state and its host keys live in <data>/gateway/ssh, so sessions passing

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -164,7 +165,11 @@ func (h *fakeHost) run(name, stdin string, params ...string) (string, error) {
 
 // command is a server script (as root.sh would run it: set -e) with params as env.
 func (h *fakeHost) command(name string, params ...string) *exec.Cmd {
-	cmd := exec.Command(h.sh, "-c", "set -e\n"+Join("lib/docker.sh", name))
+	args := []string{h.sh, "-c", "set -e\n" + Join("lib/docker.sh", name)}
+	if h.sh == "busybox" {
+		args = slices.Insert(args, 1, "sh")
+	}
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "FAKE="+h.fake, "DIR="+h.dir)
 	cmd.Env = append(cmd.Env, params...)
 	return cmd

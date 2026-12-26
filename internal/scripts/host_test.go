@@ -140,6 +140,25 @@ func TestFailedRecreateIsRetried(t *testing.T) {
 	}
 }
 
+// A user whose container is missing (their server user add failed, or a
+// recreate was cut short) gets one, wherever they are in the list.
+func TestUpdateMakesMissingContainers(t *testing.T) {
+	for _, shell := range []string{"dash", "bash", "busybox"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			continue
+		}
+		for _, missing := range []string{"alice", "bob"} {
+			h := newFakeHost(t, "alice", "bob")
+			h.sh = shell
+			os.RemoveAll(filepath.Join(h.fake, "c/rcc-"+missing))
+			out, err := h.run("server/update.sh", "", updateParams()...)
+			if err != nil || !strings.Contains(out, "updated="+missing+"\n") {
+				t.Errorf("%s, no rcc-%s: %v %q", shell, missing, err, out)
+			}
+		}
+	}
+}
+
 // A container that ends again and again, which Docker reports as running: the
 // gateway is not up to date, and a user's is not busy.
 func TestUpdateReplacesLoopingContainers(t *testing.T) {
