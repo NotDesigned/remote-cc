@@ -43,10 +43,8 @@ type Options struct {
 	HTTP         *http.Client
 
 	scanEvery time.Duration // how often users' sockets are checked; tests change it
+	netnsDir  string        // the named namespaces ("ip netns"); tests change it
 }
-
-// netnsDir holds the named namespaces ("ip netns").
-const netnsDir = "/run/netns"
 
 // deniedLimit is how many refresh rounds in a row remote-claude-browser may
 // reject the host token before every node stops; one is ridden out, as a
@@ -92,6 +90,9 @@ func New(o Options) *Daemon {
 	}
 	if o.scanEvery == 0 {
 		o.scanEvery = 5 * time.Second
+	}
+	if o.netnsDir == "" {
+		o.netnsDir = "/run/netns"
 	}
 	if o.MaxRuntimes <= 0 {
 		o.MaxRuntimes = DefaultMaxRuntimes
@@ -153,7 +154,7 @@ func every(ctx context.Context, interval time.Duration, f func()) {
 func (d *Daemon) cleanLeftovers() {
 	os.RemoveAll(filepath.Join(d.o.StateDir, "nodes"))
 	os.RemoveAll(filepath.Join(d.o.UsersDir, privateSockDir))
-	entries, _ := os.ReadDir(netnsDir)
+	entries, _ := os.ReadDir(d.o.netnsDir)
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), "rce-") {
 			d.o.Run("ip", "netns", "del", e.Name())
@@ -389,7 +390,36 @@ func (d *Daemon) userCount(user string) int {
 	return n
 }
 
-// ensure starts k's runtime for n if needed and waits until it routes.
+// assumedSession is how long a session of a remote-cc that does not hold its
+// connection (0.11 and older) is taken to run, as nothing tells when it ends.
+const assumedSession = 24 * time.Hour
+
+// busy reports whether a session uses r, or may; the caller holds Daemon.mu.
+func (r *nodeRuntime) busy() bool { return r.sessions > 0 || time.Now().Before(r.assumed) }
+
+// idler reports whether r should make room before o: idle ones first, then
+// the one last used longest ago. The caller holds Daemon.mu.
+func (r *nodeRuntime) idler(o *nodeRuntime) bool {
+	if r.busy() != o.busy() {
+		return !r.busy()
+	}
+	return r.used.Before(o.used)
+}
+
+// leave ends one use of rt that ensure began. Unless told, the session was
+// not seen to end.
+func (d *Daemon) leave(rt *nodeRuntime, told bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rt.sessions--
+	rt.used = time.Now()
+	if !told {
+		rt.assumed = rt.used.Add(assumedSession)
+	}
+}
+
+// ensure starts k's runtime for n if needed and waits until it routes. The
+// caller must leave what it returns.
 func (d *Daemon) ensure(ctx context.Context, k runtimeKey, n Node) (*nodeRuntime, error) {
 	d.makeRoom(k)
 	unlock := d.lockKey(k)
@@ -400,31 +430,49 @@ func (d *Daemon) ensure(ctx context.Context, k runtimeKey, n Node) (*nodeRuntime
 	}
 	wctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	return rt, rt.wait(wctx)
+	if err := rt.wait(wctx); err != nil {
+		d.leave(rt, true)
+		return nil, err
+	}
+	return rt, nil
 }
 
-// makeRoom stops the user's least recently requested runtime when a new one
-// would pass MaxPerUser: nothing tells which namespaces sessions still use,
-// and a user who moved between nodes must not be locked out. It runs before
+// makeRoom stops a runtime when a new one for k would pass a limit. At
+// MaxPerUser that is one of the user's own, even one in use if all are: a user
+// who moved between nodes must not be locked out. At MaxRuntimes it is an idle
+// one of anybody's, never one in use. It runs before
 // k's lock is taken, so no two key locks are ever held together.
 func (d *Daemon) makeRoom(k runtimeKey) {
 	d.mu.Lock()
 	var victim *nodeRuntime
-	if d.runtimes[k] == nil && d.userCount(k.user) >= d.o.MaxPerUser {
+	own := d.userCount(k.user) >= d.o.MaxPerUser
+	if d.runtimes[k] == nil && (own || len(d.subnets) >= d.o.MaxRuntimes) {
 		for key, rt := range d.runtimes {
-			if key.user == k.user && (victim == nil || rt.used.Before(victim.used)) {
+			if own && key.user != k.user || !own && rt.busy() {
+				continue
+			}
+			if victim == nil || rt.idler(victim) {
 				victim = rt
 			}
 		}
 	}
 	d.mu.Unlock()
-	if victim != nil {
-		log.Printf("user %s may run %d nodes at once; stopping %s, the least recently used", k.user, d.o.MaxPerUser, victim)
-		d.stop(victim)
+	if victim == nil {
+		return
+	}
+	unlock := d.lockKey(victim.key)
+	defer unlock()
+	d.mu.Lock()
+	taken := !own && victim.busy() // by a request since
+	d.mu.Unlock()
+	if !taken {
+		log.Printf("user %s needs a node and the limit is reached (%d per user, %d in all); stopping %s", k.user, d.o.MaxPerUser, d.o.MaxRuntimes, victim)
+		d.stopHeld(victim)
 	}
 }
 
-// acquire returns k's runtime for n, starting one if needed; the caller holds k.
+// acquire returns k's runtime for n, in use, starting one if needed; the
+// caller holds k.
 func (d *Daemon) acquire(k runtimeKey, n Node) (*nodeRuntime, error) {
 	d.mu.Lock()
 	rt := d.runtimes[k]
@@ -436,6 +484,7 @@ func (d *Daemon) acquire(k runtimeKey, n Node) (*nodeRuntime, error) {
 	}
 	if rt != nil {
 		d.mu.Lock()
+		rt.sessions++
 		rt.used = time.Now()
 		d.mu.Unlock()
 		return rt, nil
@@ -462,7 +511,7 @@ func (d *Daemon) reserve(k runtimeKey, n Node) (*nodeRuntime, error) {
 		return nil, errors.New("the egress host is shutting down")
 	}
 	if len(d.subnets) >= d.o.MaxRuntimes {
-		return nil, fmt.Errorf("this egress host already runs %d node namespaces, its limit; try again later", len(d.subnets))
+		return nil, fmt.Errorf("this egress host already runs %d node namespaces, its limit, and all are in use; try again later", len(d.subnets))
 	}
 	if d.userCount(k.user) >= d.o.MaxPerUser {
 		return nil, fmt.Errorf("user %s already runs %d node namespaces, the limit; try again shortly", k.user, d.o.MaxPerUser)
@@ -482,7 +531,7 @@ func (d *Daemon) reserve(k runtimeKey, n Node) (*nodeRuntime, error) {
 	}
 	rt := &nodeRuntime{key: k, node: n, layout: l, dir: filepath.Join(d.o.StateDir, "nodes", l.NS),
 		run: d.o.Run, spawn: d.o.Spawn, mihomo: d.o.Mihomo, dns: d.o.BootstrapDNS,
-		used: time.Now(), done: make(chan struct{})}
+		sessions: 1, used: time.Now(), done: make(chan struct{})}
 	d.subnets[l.Subnet] = rt
 	return rt, nil
 }

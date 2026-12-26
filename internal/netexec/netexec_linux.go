@@ -56,7 +56,9 @@ func enter(prog []string) error {
 	if sock == "" {
 		sock = DefaultSock
 	}
-	fd, reply, err := egress.Dial(sock, node, os.Getenv(EnvGrant), 40*time.Second)
+	// The second descriptor stays open in the program: it tells the egress host
+	// how long the namespace is in use.
+	fd, _, reply, err := egress.Dial(sock, node, os.Getenv(EnvGrant), 40*time.Second)
 	if err != nil {
 		return fmt.Errorf("node %s: %w", node, err)
 	}

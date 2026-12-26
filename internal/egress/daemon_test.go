@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -179,6 +180,144 @@ func TestRuntimeLimits(t *testing.T) {
 	mustEnsure(t, d, runtimeKey{"bob", "", "n1"}, node("n1", "x"))
 	if _, err := d.ensure(context.Background(), runtimeKey{"carol", "", "n1"}, node("n1", "x")); err == nil {
 		t.Error("the host limit must refuse a new runtime")
+	}
+}
+
+// tenants is a daemon whose users' sockets are served, with namespaces that
+// can be handed over (empty files).
+func tenants(t *testing.T, o Options, users ...string) (d *Daemon, dir string) {
+	stub := httptest.NewServer(&rcbStub{answers: map[string]func(http.ResponseWriter){}})
+	t.Cleanup(stub.Close)
+	dir = t.TempDir()
+	for _, u := range users {
+		os.Mkdir(filepath.Join(dir, u), 0o755)
+	}
+	o.UsersDir, o.RCBURL, o.Token, o.netnsDir = dir, stub.URL, "rcch_test", t.TempDir()
+	d, h := testDaemon(t, o)
+	d.o.Run = func(name string, args ...string) error {
+		if len(args) == 3 && args[0] == "netns" && args[1] == "add" {
+			os.WriteFile(filepath.Join(o.netnsDir, args[2]), nil, 0o600)
+		}
+		return h.run(name, args...)
+	}
+	d.ScanUsers()
+	return d, dir
+}
+
+// session is a session of user as remote-cc makes one; end ends it.
+func session(t *testing.T, dir, user string) (end func(), err error) {
+	ns, held, _, err := Dial(filepath.Join(dir, user, socketName), "proxy-a", "g", 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	syscall.Close(ns)
+	syscall.CloseOnExec(held) // or the daemon's own children, here, hold it too
+	return func() { syscall.Close(held) }, nil
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal(what)
+		}
+	}
+}
+
+// A full host gives up a namespace no session uses any more, never one in use.
+func TestHostLimitMakesRoom(t *testing.T) {
+	d, dir := tenants(t, Options{MaxRuntimes: 2}, "alice", "bob", "carol", "dave", "erin")
+	runs := func(user string) bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		rt := d.runtimes[runtimeKey{user, "u1", "proxy-a"}]
+		return rt != nil && !stopped(rt)
+	}
+	start := func(user string) func() {
+		t.Helper()
+		end, err := session(t, dir, user)
+		if err != nil {
+			t.Fatalf("%s: %v", user, err)
+		}
+		return end
+	}
+	endAlice := start("alice")
+	start("bob")()
+	eventually(t, "bob's session ended, but his namespace counts as used", func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return !d.runtimes[runtimeKey{"bob", "u1", "proxy-a"}].busy()
+	})
+	endCarol := start("carol")
+	if !runs("alice") || runs("bob") {
+		t.Error("the namespace in use was stopped, not the idle one")
+	}
+	if _, err := session(t, dir, "dave"); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Errorf("a third session on a host for two: %v", err)
+	}
+	endAlice()
+	eventually(t, "no room after a session ended", func() bool { _, err := session(t, dir, "dave"); return err == nil })
+	endCarol()
+
+	// An older remote-cc closes its connection at once: its session may run on.
+	c, err := net.Dial("unix", filepath.Join(dir, "erin", socketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintln(c, `{"node":"proxy-a","grant":"g"}`)
+	if b, _ := io.ReadAll(c); !strings.Contains(string(b), `"ok":true`) {
+		t.Fatalf("an older client: %s", b)
+	}
+	c.Close()
+	if _, err := session(t, dir, "carol"); err == nil || !runs("erin") {
+		t.Errorf("the session of an older client was given up: %v", err)
+	}
+	d.mu.Lock()
+	d.runtimes[runtimeKey{"erin", "u1", "proxy-a"}].assumed = time.Now().Add(-time.Minute)
+	d.mu.Unlock()
+	start("carol")
+}
+
+// The shim that asked becomes, or starts, the program the session runs: the
+// namespace is in use until that one ends.
+func TestProgramHoldsNamespace(t *testing.T) {
+	d, dir := tenants(t, Options{}, "alice")
+	ns, held, _, err := Dial(filepath.Join(dir, "alice", socketName), "proxy-a", "g", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syscall.Close(ns)
+	program := exec.Command("sleep", "60")
+	if err := program.Start(); err != nil {
+		t.Fatal(err)
+	}
+	syscall.Close(held)
+	busy := func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.runtimes[runtimeKey{"alice", "u1", "proxy-a"}].busy()
+	}
+	time.Sleep(100 * time.Millisecond)
+	if !busy() {
+		t.Error("counts as idle while the program runs")
+	}
+	program.Process.Kill()
+	program.Wait()
+	eventually(t, "still counts as used", func() bool { return !busy() })
+}
+
+// The namespaces of a removed user go with their directory.
+func TestRemovedUserStops(t *testing.T) {
+	d, dir := tenants(t, Options{}, "alice", "bob")
+	for _, u := range []string{"alice", "bob"} {
+		if _, err := session(t, dir, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.RemoveAll(filepath.Join(dir, "alice"))
+	d.ScanUsers()
+	if len(d.runtimes) != 1 || len(d.subnets) != 1 || d.runtimes[runtimeKey{"bob", "u1", "proxy-a"}] == nil {
+		t.Errorf("left: %v", d.runtimes)
 	}
 }
 
@@ -474,7 +613,7 @@ func TestRequestsPerUser(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, err := Dial(filepath.Join(users, "alice", socketName), "proxy-a", "g", 10*time.Second); err == nil || !strings.Contains(err.Error(), "403") {
+			if _, _, _, err := Dial(filepath.Join(users, "alice", socketName), "proxy-a", "g", 10*time.Second); err == nil || !strings.Contains(err.Error(), "403") {
 				t.Errorf("unanswered: %v", err)
 			}
 		}()
@@ -500,6 +639,7 @@ func TestScanDuringRefresh(t *testing.T) {
 	users := t.TempDir()
 	d, _ := testDaemon(t, Options{UsersDir: users, RCBURL: srv.URL, Token: "rcch_test", RefreshEvery: 20 * time.Millisecond, scanEvery: 20 * time.Millisecond})
 	n := node("proxy-a", "a.example")
+	os.Mkdir(filepath.Join(users, "alice"), 0o755)
 	mustEnsure(t, d, runtimeKey{"alice", "u1", n.ID}, n)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error)
