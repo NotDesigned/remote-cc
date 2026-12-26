@@ -641,6 +641,50 @@ func TestTerminalLeftAsFound(t *testing.T) {
 	}
 }
 
+// A new connection that gets through but is not answered (the network went
+// away again) is told of like a quiet one: the next attempt must not share
+// its ssh connection.
+func TestUnansweredAttemptIsTold(t *testing.T) {
+	defer func(d time.Duration) { answerWait = d }(answerWait)
+	answerWait = 300 * time.Millisecond
+	h, _ := newHarness(t, `printf 'ready\n'; while read a; do printf 'got:%s\n' "$a"; done`, time.Minute)
+	stdinR, stdinW := io.Pipe()
+	var mu sync.Mutex
+	var log []string
+	note := func(s string) { mu.Lock(); log = append(log, s); mu.Unlock() }
+	attempts := 0
+	go Run(ClientConfig{Token: "tok",
+		Connect: func(first bool) (io.ReadWriteCloser, error) {
+			if attempts++; attempts != 2 {
+				note("connect")
+				return h.connect(first)
+			}
+			note("silent")
+			a, b := net.Pipe()
+			go io.Copy(io.Discard, b)
+			return a, nil
+		},
+		Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+		Commands: echo, Stdin: stdinR, Stdout: &h.out, Stderr: io.Discard,
+		Backoff: func(int) time.Duration { return 10 * time.Millisecond },
+		Reconnecting: func(err error) {
+			if errors.Is(err, ErrQuiet) {
+				note("quiet")
+			} else {
+				note("lost")
+			}
+		}})
+	h.waitOutput("ready")
+	h.cut()
+	go stdinW.Write([]byte("one\n"))
+	h.waitOutput("got:one")
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(log, " "); got != "connect lost silent quiet connect" {
+		t.Errorf("%s", got)
+	}
+}
+
 // winchScript prints the terminal size whenever it changes.
 const winchScript = `trap 'echo "size=$(stty size)"' WINCH; printf 'ready\n'; while :; do if read a; then printf 'got:%s\n' "$a"; fi; done`
 

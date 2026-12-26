@@ -43,10 +43,9 @@ const (
 	// does not disable it for non-terminal sessions, nor does a ProxyJump
 	// gateway) the reply that follows it waits a round trip: an ack sent
 	// right away made every keystroke's echo take two round trips.
-	ackDelay    = 200 * time.Millisecond
-	ackBytes    = 256 << 10
-	tick        = 50 * time.Millisecond
-	handshakeTO = 20 * time.Second
+	ackDelay = 200 * time.Millisecond
+	ackBytes = 256 << 10
+	tick     = 50 * time.Millisecond
 )
 
 // DefaultDeadAfter is Options.DeadAfter's default.
@@ -56,7 +55,8 @@ const DefaultDeadAfter = 45 * time.Second
 var ErrClosed = errors.New("resume: connection closed")
 
 // ErrSilent ends a transport on which nothing was heard for too long (see
-// LastError): the network, or the ssh connection carrying it, is gone.
+// LastError), also a new one (Attach): the network, or the ssh connection
+// carrying it, is gone.
 var ErrSilent = errors.New("resume: nothing heard from the other side")
 
 // Options tune a Conn. Zero values mean the defaults.
@@ -73,6 +73,9 @@ type Options struct {
 	// (an overloaded computer), the transport is given this long to answer
 	// a probe before it is closed (ErrSilent). Default 5s.
 	ProbeWait time.Duration
+	// AnswerWait is how long Attach waits for the other side (ErrSilent).
+	// Default 20s.
+	AnswerWait time.Duration
 	// MaxUnacked is how many written bytes may wait for an acknowledgement
 	// before Write blocks (also the receive buffer limit). Default 8 MiB.
 	MaxUnacked int
@@ -113,6 +116,9 @@ func New(opt Options) *Conn {
 	}
 	if opt.DeadAfter == 0 {
 		opt.DeadAfter = DefaultDeadAfter
+	}
+	if opt.AnswerWait == 0 {
+		opt.AnswerWait = 20 * time.Second
 	}
 	if opt.MaxUnacked == 0 {
 		opt.MaxUnacked = 8 << 20
@@ -179,7 +185,7 @@ func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 	recvd := c.recvd
 	c.mu.Unlock()
 	br := bufio.NewReaderSize(tr, 64<<10)
-	peer, err := handshake(tr, br, recvd)
+	peer, err := handshake(tr, br, recvd, c.opt.AnswerWait)
 	if err != nil {
 		tr.Close()
 		return nil, err
@@ -212,7 +218,7 @@ func (c *Conn) Attach(tr io.ReadWriteCloser) (done <-chan struct{}, err error) {
 	return a.done, nil
 }
 
-func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64) (uint64, error) {
+func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64, wait time.Duration) (uint64, error) {
 	werr := make(chan error, 1)
 	go func() { werr <- writeFrame(tr, fResume, u64(recvd)) }()
 	type res struct {
@@ -231,14 +237,14 @@ func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64) (uint64, e
 		}
 		rres <- res{n: binary.BigEndian.Uint64(p)}
 	}()
-	timer := time.NewTimer(handshakeTO)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var r res
 	select {
 	case r = <-rres:
 	case <-timer.C:
 		tr.Close()
-		return 0, errors.New("resume: no answer from the other side")
+		return 0, fmt.Errorf("%w for %v after connecting", ErrSilent, wait)
 	}
 	if r.err != nil {
 		return 0, r.err
@@ -250,7 +256,7 @@ func handshake(tr io.ReadWriteCloser, br *bufio.Reader, recvd uint64) (uint64, e
 		}
 	case <-timer.C:
 		tr.Close()
-		return 0, errors.New("resume: could not write to the other side")
+		return 0, fmt.Errorf("%w for %v after connecting", ErrSilent, wait)
 	}
 	return r.n, nil
 }

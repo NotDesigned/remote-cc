@@ -65,15 +65,16 @@ type ClientConfig struct {
 	// Backoff is the wait before each reconnect attempt; default none for
 	// the first, then 1s, 2s, 4s, 8s, then 10s.
 	Backoff func(attempt int) time.Duration
-	// Reconnecting is called once per outage, before its first attempt,
-	// and before each attempt alongside a quiet connection, with the
-	// reason: ErrQuiet when nothing was heard for QuietAfter (the old
-	// connection stays and may yet carry on: the shared ssh connection must
-	// not be ended, only kept from carrying new ones), or why the connection
-	// was lost (resume.ErrSilent: nothing was heard for too long, so the
-	// shared ssh connection is most likely dead too). An outage that starts
-	// while an attempt alongside is under way skips the call: that attempt
-	// was announced with ErrQuiet.
+	// Reconnecting is called when the shared ssh connection may no longer do
+	// for the next attempt, with the reason. At the start of an outage: why
+	// the connection was lost (resume.ErrSilent: nothing was heard for too
+	// long, so the shared one is most likely dead too); an outage that starts
+	// while an attempt alongside is under way skips the call. Else ErrQuiet:
+	// the shared one must be kept from carrying new connections, but not
+	// ended, as what it carries may yet go on. That is before each attempt
+	// alongside a quiet connection, and after an attempt that got through
+	// but was not answered: the network went away again, and with it the ssh
+	// connection just made.
 	Reconnecting func(reason error)
 	// QuietAfter: once nothing was heard for this long, a new connection is
 	// tried alongside the quiet one, and takes over once the daemon answers
@@ -100,6 +101,10 @@ const DefaultQuietAfter = 15 * time.Second
 // quietShowAfter: a quiet connection shows on the status line once it has
 // been quiet this long more (and neither it nor a new one is through).
 var quietShowAfter = 5 * time.Second
+
+// answerWait is how long a new connection has to answer the hello, and then
+// the resume handshake: a frozen server may accept it and say nothing.
+var answerWait = 20 * time.Second
 
 // StartError: the first connection did not reach a session daemon (the
 // server-side start failed; its stderr says why).
@@ -157,7 +162,7 @@ func Run(cfg ClientConfig) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	link := resume.New(resume.Options{})
+	link := resume.New(resume.Options{AnswerWait: answerWait})
 	defer link.Close()
 	done, err := attachHello(link, tr, cfg.Token)
 	if err != nil {
@@ -575,10 +580,8 @@ func dialAttach(cfg ClientConfig, link *resume.Conn, confirmed bool) attachResul
 	if err != nil {
 		return attachResult{err: err}
 	}
-	// A frozen server may accept the connection and say nothing: the
-	// answer, and the resume handshake, are given 20s.
 	if confirmed {
-		h, err := sayHello(tr, cfg.Token, 20*time.Second)
+		h, err := sayHello(tr, cfg.Token, answerWait)
 		if err != nil {
 			return attachResult{err: err}
 		}
@@ -654,6 +657,9 @@ func reconnect(cfg ClientConfig, link *resume.Conn, status *statusLine, abort, h
 		if errors.Is(r.err, errEnded) {
 			status.final(endedMessage)
 			return nil, r.err
+		}
+		if cfg.Reconnecting != nil && errors.Is(r.err, resume.ErrSilent) {
+			cfg.Reconnecting(ErrQuiet)
 		}
 		if time.Now().After(giveUp) {
 			status.final("could not reconnect")
