@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -50,6 +51,11 @@ func loadKnown() ([]knownServer, error) {
 	var ks []knownServer
 	if err := json.Unmarshal(b, &ks); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	for i, k := range ks {
+		if k.InstallDir != "" { // kept as it was typed by rcc <= 0.11
+			ks[i].InstallDir = path.Clean(k.InstallDir)
+		}
 	}
 	return ks, nil
 }

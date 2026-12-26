@@ -6,16 +6,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
 
 // fakeDocker answers the docker calls of the server scripts from files in
-// $FAKE/c/<container>/<field> and $FAKE/img/<image>, and logs every
+// $FAKE/c/<container>/<field> and $FAKE/img/<image> (running is true, false
+// or looping: a container that ends again and again), and logs every
 // "compose up" with its directory to $FAKE/compose.log. While
 // $FAKE/compose-fails exists, compose fails with status 7 in every directory
-// whose path contains that file's text. $FAKE/c/<container>/evil is run
+// whose path contains that file's text; $FAKE/compose-hook is run in each
+// "compose". $FAKE/mounts/<path, / as _> names the containers that mount
+// <path>. $FAKE/c/<container>/evil is run
 // instead of any sh the scripts start in that container: its user is root there.
 const fakeDocker = `#!/bin/sh
 st="$FAKE/c"
@@ -23,6 +27,7 @@ case "$1" in
 compose)
   [ "$2" = version ] && exit 0
   echo "$(pwd) $*" >> "$FAKE/compose.log"
+  if [ -f "$FAKE/compose-hook" ]; then . "$FAKE/compose-hook"; fi
   if [ -f "$FAKE/compose-fails" ] && pwd | grep -qF -- "$(cat "$FAKE/compose-fails")"; then exit 7; fi
   exit 0 ;;
 inspect)
@@ -32,7 +37,8 @@ inspect)
     "") echo '[]' ;;
     *working_dir*) cat "$st/$c/wd" 2>/dev/null || true ;;
     *compose.project*) cat "$st/$c/project" 2>/dev/null || true ;;
-    *State.Running*) cat "$st/$c/running" 2>/dev/null || echo true ;;
+    "{{.State.Running}}") if [ "$(cat "$st/$c/running" 2>/dev/null)" = false ]; then echo false; else echo true; fi ;;
+    *State.Running*State.Restarting*) case "$(cat "$st/$c/running" 2>/dev/null)" in false) echo false false ;; looping) echo true true ;; *) echo true false ;; esac ;;
     *Mounts*) cat "$st/$c/egress" 2>/dev/null || true ;;
     "{{.Image}}") cat "$st/$c/image" ;;
     "{{.Id}}") echo "id-$c" ;;
@@ -40,6 +46,7 @@ inspect)
 image)
   [ "$2" = inspect ] || exit 0
   cat "$FAKE/img/$(echo "$5" | tr '/:' '__')" 2>/dev/null || exit 1 ;;
+ps) [ "$2 $3" != "-a --filter" ] || cat "$FAKE/mounts/$(echo "${4#volume=}" | tr / _)" 2>/dev/null || true ;;
 pull) echo "$2 $3" >> "$FAKE/pull.log" ;;
 start) echo true > "$st/$2/running" ;;
 top)
@@ -50,7 +57,7 @@ top)
 exec)
   shift; in=""; [ "$1" = -i ] && { in=1; shift; }
   c=$1; shift
-  [ "$(cat "$st/$c/running" 2>/dev/null || echo true)" = true ] || { echo "fake: $c is not running" >&2; exit 1; }
+  case "$(cat "$st/$c/running" 2>/dev/null)" in false|looping) echo "fake: $c is not running" >&2; exit 1 ;; esac
   echo "$c $*" >> "$FAKE/exec.log"
   case "$1" in
   claude) echo 2.0.0 ;;
@@ -97,8 +104,10 @@ type fakeHost struct {
 
 func newFakeHost(t *testing.T, users ...string) *fakeHost {
 	t.Helper()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("needs sh")
+	for _, p := range []string{"sh", "flock"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("needs " + p)
+		}
 	}
 	root := t.TempDir()
 	h := &fakeHost{t: t, sh: cmp.Or(os.Getenv("RCC_TEST_SH"), "sh"), fake: filepath.Join(root, "fake"), dir: filepath.Join(root, "opt"),
@@ -162,7 +171,11 @@ func (h *fakeHost) run(name, stdin string, params ...string) (string, error) {
 
 // command is a server script (as root.sh would run it: set -e) with params as env.
 func (h *fakeHost) command(name string, params ...string) *exec.Cmd {
-	cmd := exec.Command(h.sh, "-c", "set -e\n"+Join("lib/docker.sh", name))
+	args := []string{h.sh, "-c", "set -e\n" + Join("lib/docker.sh", name)}
+	if h.sh == "busybox" {
+		args = slices.Insert(args, 1, "sh")
+	}
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "FAKE="+h.fake, "DIR="+h.dir)
 	cmd.Env = append(cmd.Env, params...)
 	return cmd

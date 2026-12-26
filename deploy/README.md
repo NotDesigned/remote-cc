@@ -14,7 +14,7 @@
 
 ## 部署
 
-宿主机需要 `/dev/fuse`。Docker（含 compose 插件）可以事先装好，也可以加 `--install-docker` 让 remote-cc 用 get.docker.com 的官方脚本安装。
+宿主机需要 `/dev/fuse` 和 `flock`（util-linux，常见的发行版都自带）。Docker（含 compose 插件）可以事先装好，也可以加 `--install-docker` 让 remote-cc 用 get.docker.com 的官方脚本安装。
 
 ```sh
 remote-cc server setup root@<服务器>                     # 能用 root 登录时
@@ -30,9 +30,9 @@ remote-cc server setup --install-docker ubuntu@<服务器>  # 全新的机器，
 - 在你的电脑上测试网关端口能否连通。不通时（通常是云服务商的安全组没放行）自动改用经宿主机跳转（ProxyJump）的配置，并提示你放行端口。
 - 最后实际连一次，确认配置可用。
 
-可以重复执行：没有写出的 `--port`、`--bind`、`--data`、`--name` 保持服务器现在的设置。
+可以重复执行：没有写出的 `--port`、`--bind`、`--image`、`--public-host` 保持服务器现在的设置，没有写出的 `--user` 是这台电脑的 `HOST` 现在用的那个用户。已有服务器的 `--data` 和 `--name` 不能改，写了别的值时拒绝执行。
 
-常用的调整：`--port` 改网关端口（宿主机原有的 22 端口不受影响），`--bind 127.0.0.1` 让网关不对外开放、只能经宿主机跳转，`--data` 和 `--install-dir` 改目录（见下文「目录」），`--name` 在同一台宿主机上按不同名字、端口和目录运行多个实例，`--public-host` 指定用户实际连接的地址（在宿主机上经 localhost 操作时需要）。只装网关、不创建服务器用户，用 `remote-cc server init`。
+常用的调整：`--port` 改网关端口（宿主机原有的 22 端口不受影响），`--bind 127.0.0.1` 让网关不对外开放、只能经宿主机跳转，`--data` 和 `--install-dir` 改目录（见下文「目录」），`--name` 在同一台宿主机上运行多个实例（每个实例还要有自己的 `--install-dir`、`--data` 和 `--port`），`--public-host` 指定用户实际连接的地址（你用内网地址或 localhost 操作时需要；服务器会记住它，之后的邀请码都用它）。只装网关、不创建服务器用户，用 `remote-cc server init`。
 
 - **只有 sudo 账号时**：登录账号不是 root 时，remote-cc 自动用 sudo 提权。免密 sudo 不需要任何操作；需要密码时，remote-cc 在你的电脑上以不回显的方式询问，经 stdin 传到宿主机、再经 `SUDO_ASKPASS` 交给 sudo，密码不会出现在命令行或日志里；密码错误时什么都不执行。日常连接用的是网关和容器自己的 sshd，和宿主机能不能用 root 登录无关。
 - **公网端口**：Docker 发布的端口不经过 ufw，网关一启动就暴露在公网上。云服务商有安全组时，要在那里放行这个端口。
@@ -41,7 +41,7 @@ remote-cc server setup --install-docker ubuntu@<服务器>  # 全新的机器，
 
 ## 用户名
 
-服务器用户名只能用小写字母、数字和 `-`，以小写字母开头，最长 31 个字符（`internal/sshconf/sshconf.go` 的 `userRe`，网关的 `deploy/rcc-gateway-sync` 用同一条规则）。
+服务器用户名只能用小写字母、数字和 `-`，以小写字母开头，最长 31 个字符，不能是 `root`（`internal/sshconf/sshconf.go` 的 `userRe`，网关的 `deploy/rcc-gateway-sync` 用同一条规则）。
 
 - 每个服务器用户对应容器 `rcc-<用户名>`、网关上的同名账号，以及 `<数据目录>/users/<用户名>` 等目录（见下文「目录」）。
 - 宿主机上已经有一个叫 `rcc-<用户名>` 的容器、而它不属于这个 remote-cc 实例时，remote-cc 拒绝创建这个用户，也不会改动那个容器。换一个名字即可。
@@ -62,7 +62,7 @@ remote-cc server user remove --purge root@<服务器> <用户名>  # 连数据�
 - 对方收到邀请码后执行 `remote-cc device join <邀请码>`，一条命令完成密钥、ssh 配置和主机指纹。之后他可以自己给其他电脑发邀请码，见 [docs/usage.md](../docs/usage.md#设备)。
 - 已经有对方的公钥时，`server user add --key <公钥文件>` 直接授权，不发邀请码。
 - 对已有的用户执行 `server user add` 会顺带更新他的容器；有会话在进行时像 `server update` 一样推迟。
-- 移除时数据默认保留，之后用同一个名字 `server user add` 会接着用这份数据。
+- 移除时数据默认保留，之后用同一个名字 `server user add` 会接着用这份数据；要删除它，再执行一次带 `--purge` 的命令。
 
 ## 更新
 
@@ -79,7 +79,7 @@ remote-cc server list --forget root@<服务器>  # 从列表里删掉已经不�
   - 出口主机只在有 `--rcb` 会话时推迟，同样自动完成。
   - `server user list` 的 UPDATE 列显示 `pending`，出口主机在等待时多一行说明；它还会在后台进程没在运行时（例如宿主机重启后）重新启动它。后台进程的输出在 systemd 日志里（`journalctl -u rcc-pending-<实例名>`），没有 systemd 时在 `<安装目录>/pending-worker.log`。
   - 加 `--force` 立即重建全部容器，断开正在进行的会话。原理见 [docs/architecture.md](../docs/architecture.md#服务器布局)。
-- 重建失败、或者中途断开连接时，再执行一次就会接着做。两个管理员同时操作时，后来的等前一个完成。
+- 重建失败、或者中途断开连接时，宿主机上的后台进程会接着做完，再执行一次也可以。两个管理员同时操作时，后来的等前一个完成。
 - `--image` 把网关和所有用户容器换成指定镜像，之后的 `server update` 继续用它。取不到这个镜像时什么都不改。
 - `server update` 会启动停止的容器，检查并修正每个容器到出口主机的挂载，部署了出口主机时也一起更新它（见下文「出口主机」）。
 - 你的电脑在 `~/.ssh/remote-cc/servers.json` 里记住 `server setup`、`server init`、`server migrate`、`server update` 操作过的服务器（ssh 目标、命令行上的 ssh 参数、安装目录），`server remove` 时删除。
@@ -92,7 +92,7 @@ remote-cc server remove root@<服务器>          # 删除网关、所有容器�
 remote-cc server remove --purge root@<服务器>  # 连数据一起删除
 ```
 
-只删除 remote-cc 创建的内容：目录里还有别的文件时，目录和这些文件保留。出口主机的令牌一起删除；记得在 RCB 里断开这台出口主机。你的电脑上指向这台服务器的 `HOST`（`~/.ssh/remote-cc/config` 里的条目）和它们在 `known_hosts` 里的主机指纹也一并删除。
+保留数据时，`<安装目录>` 里还留着 `.env`，其中记着数据目录的位置：之后可以用 `--purge` 删除数据，也可以重新执行 `server setup` 接着用。只删除 remote-cc 创建的内容：目录里还有别的文件时，目录和这些文件保留。出口主机的令牌一起删除；记得在 RCB 里断开这台出口主机。你的电脑上指向这台服务器的 `HOST`（`~/.ssh/remote-cc/config` 里的条目）和它们在 `known_hosts` 里的主机指纹也一并删除。
 
 ## 迁移
 
@@ -164,7 +164,7 @@ remote-cc server egress --rcb https://browser.example.com root@<服务器>  # �
 - **批准**：出口主机只能由 RCB 的管理员批准，见 [RCB：批准出口主机](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/admin.md#egress-hosts)。批准后主机令牌保存在 `<安装目录>/egress/token`（0600），经 stdin 传入，不出现在命令行里。已经有一个主机令牌时，可以放进环境变量 `RCC_EGRESS_TOKEN` 再执行 `server egress`，跳过批准。令牌种类和撤销见 [RCB：令牌种类和权限](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#tokens)。
 - **重新批准、换 RCB 地址**：再次运行 `server egress`。它重新请求批准，换上新的主机令牌并重建出口主机，旧令牌在 RCB 里断开。它还会给还没挂上 socket 的容器补上挂载；有会话在进行的容器等会话结束后自动补上。
 - **更新**：`server update` 同时更新出口主机，保留它的令牌、RCB 地址和节点上限，只有镜像或 compose 文件变化时才重建，并输出 `egress host updated`。重建会让所有 `--rcb` 会话断网，所以推迟到它们结束（见上文「更新」）。
-- **节点上限**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间。整台主机最多 64 个，每个服务器用户最多 8 个（`deploy/compose.egress.yml`，`internal/egress/daemon.go`）。服务器用户超出时停止他最久没用的那个，整台主机超出时拒绝新的。要调整，在 `<安装目录>/egress/.env` 里加 `RCC_EGRESS_MAX_NODES=…` 和 `RCC_EGRESS_MAX_NODES_PER_USER=…`，再在该目录执行 `docker compose up -d`（会断开正在用节点的会话）；之后的 `server egress`、`server update` 都会保留这两行。
+- **节点上限**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间。整台主机最多 64 个，每个服务器用户最多 8 个（`deploy/compose.egress.yml`，`internal/egress/daemon.go`）。超出时停止最久没有会话在用的那个：服务器用户超出时在他自己的里面选，都有会话在用时也停止最久的一个；整台主机超出时在所有用户的里面选，都有会话在用时拒绝新的。要调整，在 `<安装目录>/egress/.env` 里加 `RCC_EGRESS_MAX_NODES=…` 和 `RCC_EGRESS_MAX_NODES_PER_USER=…`，再在该目录执行 `docker compose up -d`（会断开正在用节点的会话）；之后的 `server egress`、`server update` 都会保留这两行。
 - **信任**：出口主机，也就是这台服务器的部署者，能拿到在这里运行过会话的 RCB 用户的节点配置和凭据；`rcb-*` Claude 账号的凭据也保存在服务器用户的容器里。只在使用者信任的服务器上部署出口主机。
 
 ## 排查

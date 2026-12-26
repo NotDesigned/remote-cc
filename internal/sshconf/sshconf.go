@@ -42,10 +42,10 @@ var (
 // ValidAlias reports whether a is usable as an ssh alias.
 func ValidAlias(a string) bool { return aliasRe.MatchString(a) }
 
-// ValidUser checks a server user name.
+// ValidUser checks a server user name. The gateway never lets root in.
 func ValidUser(n string) error {
-	if !userRe.MatchString(n) {
-		return fmt.Errorf("invalid user name %q: lowercase letters, digits and '-', starting with a letter, at most 31 characters", n)
+	if !userRe.MatchString(n) || n == "root" {
+		return fmt.Errorf("invalid user name %q: lowercase letters, digits and '-', starting with a letter, at most 31 characters, and not root", n)
 	}
 	return nil
 }

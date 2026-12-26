@@ -119,9 +119,14 @@ type nodeRuntime struct {
 	spawn  Spawner
 	mihomo string
 	dns    string
-	used   time.Time     // last requested; guarded by Daemon.mu
 	done   chan struct{} // closed when stop begins
-	once   sync.Once
+
+	// Guarded by Daemon.mu.
+	sessions int       // requests and sessions that hold it now
+	used     time.Time // when the last one came or went
+	assumed  time.Time // until when a session of an older remote-cc is taken to run
+
+	once sync.Once
 
 	mu      sync.Mutex
 	ready   chan struct{} // closed while the TUN route is up

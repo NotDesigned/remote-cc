@@ -50,34 +50,22 @@ func TestPrintUsersPending(t *testing.T) {
 	}
 }
 
-// --image: "" installs the published server image (setup, init, migrate)
-// but stays "" for update (keep the configured one) and egress (the
-// published egress image): defaults never fill it in.
-func TestImageDefault(t *testing.T) {
-	c := Config{}
-	c.defaults()
-	if c.Image != "" || !strings.Contains(c.initParams(), "IMAGE="+remote.Quote(defaultImage)+"\n") {
-		t.Errorf("no --image: Image=%q, init %q", c.Image, c.initParams())
-	}
-	c = Config{Image: "reg/x:1"}
-	c.defaults()
-	if c.image() != "reg/x:1" || !strings.Contains(c.initParams(), "IMAGE="+remote.Quote("reg/x:1")+"\n") {
-		t.Errorf("--image: %q", c.initParams())
-	}
-}
-
 // Settings not given stay empty, so that running setup again keeps the
-// server's own (server/init.sh).
+// server's own (server/init.sh). Nor is --image filled in: update keeps the
+// configured one, and egress has another default.
 func TestInitParamsLeaveSettingsOpen(t *testing.T) {
 	c := Config{}
 	c.defaults()
-	for _, k := range []string{"DATA", "PORT", "BIND", "GW", "NET"} {
+	if c.Image != "" || !strings.Contains(c.initParams(), "DEFAULT_IMAGE="+remote.Quote(defaultImage)+"\n") {
+		t.Errorf("no --image: Image=%q, init %q", c.Image, c.initParams())
+	}
+	for _, k := range []string{"DATA", "PORT", "BIND", "GW", "NET", "IMAGE", "PUBLIC_HOST"} {
 		if !strings.Contains(c.initParams(), k+"="+remote.Quote("")+"\n") {
 			t.Errorf("%s is set: %q", k, c.initParams())
 		}
 	}
-	c = Config{Name: "two", Port: 3000}
-	for _, want := range []string{"PORT=" + remote.Quote("3000"), "GW=" + remote.Quote("two-gateway"), "NET=" + remote.Quote("two")} {
+	c = Config{Name: "two", Port: 3000, Image: "reg/x:1"}
+	for _, want := range []string{"IMAGE=" + remote.Quote("reg/x:1"), "PORT=" + remote.Quote("3000"), "GW=" + remote.Quote("two-gateway"), "NET=" + remote.Quote("two")} {
 		if !strings.Contains(c.initParams(), want+"\n") {
 			t.Errorf("no %s", want)
 		}

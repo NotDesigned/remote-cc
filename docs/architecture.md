@@ -121,7 +121,7 @@ remote-cc 以 `claude` 为程序名运行时（`remote-cc claude install` 放的
 ## 服务器布局
 
 - **一个镜像**：网关和用户容器用同一个镜像（`deploy/Dockerfile`，debian-slim 加 openssh-server、sshfs、fuse3、git 和固定版本的 Claude Code），靠 `RCC_ROLE=gateway` 区分角色。Claude Code 的自动更新经 managed settings 关闭。
-- **网关**：标准 OpenSSH，独占唯一的对外端口。`rcc-gateway-sync` 按服务器用户名单维护网关上的 Linux 账号，每个账号只有 `PermitOpen rcc-<用户名>:22`，不能分配 TTY，也不能做其他转发。账号唯一能执行的程序是 `rcc-gateway-cmd`，它只能读网关的主机公钥，以及为调用者自己登记设备邀请码（经 sudo 调用 `rcc-self-invite`，sudoers 只放行这一个程序）。
+- **网关**：标准 OpenSSH，独占唯一的对外端口。`rcc-gateway-sync` 按服务器用户名单维护网关上的 Linux 账号，每个账号只有 `PermitOpen rcc-<用户名>:22`，不能分配 TTY，也不能做其他转发。账号唯一能执行的程序是 `rcc-gateway-cmd`，它只能读网关的主机公钥，以及为调用者自己登记设备邀请码（经 sudo 调用 `rcc-self-invite`，sudoers 只放行这一个程序；只有用已登记设备的密钥登录才行，邀请码里的一次性密钥不能再要一条邀请码）。
 - **用户容器**：每个服务器用户一个容器 `rcc-<用户名>`，挂在私有网络上，没有发布的端口。它只挂载自己的数据目录、公钥文件和出口主机 socket 目录。sshd 只允许密钥登录。会话不用任何转发，终端、文件和命令都走那一条 ssh 通道（见上文「两条通道」）。
 - **反向转发**：用户容器的 sshd 仍然只放行 unix socket 的反向转发，供 0.7.0 以前的 remote-cc 和手动调试 `remote-cc serve` 使用（见 [CHANGELOG.md](../CHANGELOG.md)）。设置是 `AllowTcpForwarding remote` 加 `PermitListen none`，因为 `AllowTcpForwarding no` 会连 unix socket 的反向转发一起拒绝。
 - **公钥**：每个服务器用户的公钥在宿主机上只有一份。网关只读地挂载它用于认证；用户容器也用它认证，所以即使绕过网关的路由，别人的容器也不接受这把密钥。
@@ -129,9 +129,9 @@ remote-cc 以 `claude` 为程序名运行时（`remote-cc claude install` 放的
 - **compose 项目名**：每个容器显式使用项目名 `rcc-<用户名>`，网关使用实例的网络名；所有操作前检查同名容器是否属于本实例，从不使用 `--remove-orphans`。
 - **更新不断会话**（操作见 [deploy/README.md](../deploy/README.md#更新)）：
   - 网关不保存会话状态，主机密钥在数据目录里，重建后指纹不变；经过它的会话像普通断线一样自动连上新网关，所以 `server update` 有会话时也照样重建网关。
-  - 每次重建前先在宿主机上写待更新标记，再写新的 compose 文件，新容器起来后才删掉标记。所以重建失败或脚本中途断开都不会被忘记，下一次 `server update` 接着做。
+  - 每次重建前先在宿主机上写待更新标记，再写新的 compose 文件，新容器起来后才删掉标记。所以重建失败或脚本中途断开都不会被忘记。
   - 用户容器里有会话时不重建，标记留着，新会话启动时提示一行。出口主机同理，只在有 `--rcb` 会话时推迟。
-  - 宿主机上的后台进程（`pending-worker.sh`，有 systemd 时是临时单元 `rcc-pending-<实例名>`）每 5 秒看一次，容器里没有会话了就重建它，失败的过一分钟再试，全部完成后退出。电脑上的 remote-cc 碰不到宿主机，所以这件事不能靠会话本身。
+  - 宿主机上的后台进程（`pending-worker.sh`，有 systemd 时是临时单元 `rcc-pending-<实例名>`）每 5 秒看一次，容器里没有会话了就重建它，失败的过一分钟再试，全部完成后退出。管理命令先给所有要重建的容器写好标记、启动后台进程，再开始重建；后台进程等管理命令的锁（`<安装目录>/.lock`），所以管理员的连接中途断开时，剩下的由它接着做完。电脑上的 remote-cc 碰不到宿主机，所以这件事不能靠会话本身。
   - 竞争：会话启动（`client/session.sh`）从检查到守护进程起来之间持有容器里的 `/run/rcc-start.lock`；重建前在同一把锁下数会话，为零才写 `/run/rcc-updating`，之后启动的会话被挡回，电脑上的 remote-cc 提示一行，等新容器起来后在新容器上启动。`/run` 不随容器保留，标记随重建消失。
 
 <a id="egress"></a>
@@ -153,8 +153,8 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **命名空间**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间，各有自己的 Mihomo，不同服务器用户即使用同一个节点也不共用连接和 DNS 缓存。命名空间里唯一的默认路由是连到节点的 Mihomo TUN；只有 Mihomo 自己的连接（带路由标记）能用通往外网的 veth，防火墙拒绝其他一切，所以 Mihomo 停止时命名空间没有任何出口，不会退回直连。DNS 由 TUN 接管，经节点解析；IPv6 只允许 Mihomo 自己使用（`internal/egress/netns.go`）。数量上限见 [deploy/README.md](../deploy/README.md#egress-host)。
 - **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、WebFetch、http 类 MCP 服务器和遥测都只能经节点出网。Bash 命令、hooks、stdio MCP 服务器和文件照常在电脑上，用电脑的网络，登录凭据不带过去（见上文[命令通道](#命令通道)）。`--rcb` 会话不转发电脑上的端口（见下文「代替 claude」）：claude 所在的命名空间里只有通往节点的路。
 - **socket**：每个用户容器只挂载自己的 `<数据目录>/egress/users/<用户名>`。socket 先在只有 `rcc-egress` 能写的目录里建好，再移进去，用户放进去的符号链接不会被跟随。每个用户同时只处理有限个请求（`internal/egress/sockets.go` 的 `maxRequests`），多的排队。
-- **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
-- 会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、为新节点腾位置时被停止，或出口主机重启。
+- **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确（包括它前面的反向代理自己返回的 403、404 页面）时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
+- **何时停止**：会话在运行期间一直不关闭向 `rcc-egress` 要命名空间的那个连接，所以 `rcc-egress` 知道哪些命名空间有会话在用（0.11 及更早的 remote-cc 要到后就关闭，它的会话按运行 24 小时算）。会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、到达数量上限时为别人腾位置、这个服务器用户被移除，或出口主机重启。
 
 ## 安全模型
 

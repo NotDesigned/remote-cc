@@ -25,7 +25,14 @@ tmp=$(mktemp "$f.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 now=$(date +%Y%m%d%H%M)
 awk -v now="$now" '{ if (match($0, /expiry-time="[0-9]+"/)) { t=substr($0, RSTART+13, 12); if (t < now) next } print }' "$f" > "$tmp"
-[ "$(grep -c ' rcc-invite-' "$tmp" || true)" -lt 5 ] || bad "5 invites are already pending; use or let them expire first"
+# An invite is pending while its other half is in the user's key file: using or
+# withdrawing it removes that one, while the half here stays until it expires.
+# Their container writes the file, so nothing here waits for it or trusts its size.
+keys=/etc/remote-cc/keys/$u/authorized_keys
+pending=$({ if [ -f "$keys" ]; then timeout 5 head -c 1000000 "$keys"; fi; } |
+  awk '!mine { other[$NF]; next } $NF in other { n++ } END { print n+0 }' - mine=1 "$tmp")
+[ "$pending" -lt 5 ] || bad "5 invites are already pending; use or let them expire first"
+[ "$(wc -l < "$tmp")" -lt 50 ] || bad "50 invites were made lately; let some expire first"
 exp=$(date -d "+$4 hours" +%Y%m%d%H%M)
 printf 'restrict,port-forwarding,permitopen="rcc-%s:22",expiry-time="%s" ssh-ed25519 %s rcc-invite-%s\n' "$u" "$exp" "$2" "$3" >> "$tmp"
 chmod 644 "$tmp"

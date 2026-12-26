@@ -2,8 +2,16 @@
 # ForceCommand of every gateway account. ProxyJump (ssh -W) runs no command
 # at all; a session may only ask for a self-service invite or the host key.
 set -f   # no globbing of the user-supplied words below
+# enrolled: whether this login used the key of one of the user's devices, not
+# of an invite. sshd (ExposeAuthInfo) writes "publickey TYPE BASE64".
+enrolled() {
+  key=$(sed -n 's/^publickey //p' "$SSH_USER_AUTH") && [ -n "$key" ] &&
+    grep -v ' rcc-invite-' "/etc/remote-cc/keys/$(id -un)/authorized_keys" | grep -qF -- "$key"
+}
 case "${SSH_ORIGINAL_COMMAND:-}" in
   "invite "*)
+    # An invite that could get another one would last for ever.
+    enrolled || { echo "remote-cc gateway: only a device that has joined can invite another" >&2; exit 1; }
     # shellcheck disable=SC2086 # split into words on purpose; rcc-self-invite validates each
     exec sudo -n /usr/local/bin/rcc-self-invite ${SSH_ORIGINAL_COMMAND#invite } ;;
   hostkey)

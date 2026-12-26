@@ -92,7 +92,7 @@ func invite(conn *remote.Conn, c Config, name, alias string, ttl time.Duration) 
 	if err != nil {
 		return fmt.Errorf("invite failed: %w", err)
 	}
-	host := c.publicHost()
+	host := c.publicHost(f)
 	if alias == "" {
 		alias = sshconf.DefaultAlias(host)
 	}
@@ -118,7 +118,7 @@ func UserConfig(c Config, name, alias string) error {
 }
 
 func printConfig(c Config, name, alias string, f map[string]string) {
-	host := c.publicHost()
+	host := c.publicHost(f)
 	if alias == "" {
 		alias = sshconf.DefaultAlias(host)
 	}
@@ -146,7 +146,7 @@ and ~/.ssh/known_hosts:
 
   %[6]s %[7]s
   %[5]s %[8]s
-`, name, alias, host, port, uk, gwName, f["gwkey"], f["ukey"], remote.Prog, c.Dest)
+`, name, alias, host, port, uk, gwName, f["gwkey"], f["ukey"], remote.Prog, c.target())
 }
 
 // UserList prints the users of a server.
@@ -160,12 +160,12 @@ func UserList(c Config) error {
 	if err != nil {
 		return err
 	}
-	printUsers(os.Stdout, string(out), c.Dest)
+	printUsers(os.Stdout, string(out), c.target())
 	return nil
 }
 
 // printUsers prints user-list.sh's output as a table.
-func printUsers(w io.Writer, out, dest string) {
+func printUsers(w io.Writer, out, target string) {
 	var rows [][]string
 	pending, egress := false, false
 	for _, l := range strings.Split(out, "\n") {
@@ -183,7 +183,7 @@ func printUsers(w io.Writer, out, dest string) {
 	}
 	table.Print(w, []string{"USER", "CONTAINER", "KEYS", "ACTIVE SESSIONS", "DATA", "UPDATE"}, rows)
 	if len(rows) == 0 {
-		fmt.Fprintf(w, "no users yet: %s server user add %s <name>\n", remote.Prog, dest)
+		fmt.Fprintf(w, "no users yet: %s server user add %s <name>\n", remote.Prog, target)
 	}
 	if pending {
 		fmt.Fprintln(w, "pending: the container gets the server update once its sessions end")
@@ -201,7 +201,7 @@ func UserRebuild(c Config, name string, force bool) error {
 	}
 	defer conn.Close()
 	fmt.Fprintf(os.Stderr, "rcc: rebuilding rcc-%s on %s …\n", name, c.Dest)
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "FORCE", remote.Bool(force)),
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "FORCE", remote.Bool(force))+c.workerParam(),
 		scripts.Host("server/user-rebuild.sh"))
 	if err != nil {
 		return fmt.Errorf("server user rebuild failed: %w", err)
