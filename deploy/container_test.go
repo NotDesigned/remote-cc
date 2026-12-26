@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -65,7 +66,7 @@ func (c *container) command(script string, args ...string) *exec.Cmd {
 // inside is a script with the container's paths moved into dir.
 func (c *container) inside(script string) string {
 	return strings.NewReplacer("/etc/remote-cc", c.dir+"/etc/remote-cc", "/run/", c.dir+"/run/", "/etc/ssh/", c.dir+"/etc/ssh/",
-		"/usr/sbin/", "").Replace(script)
+		"/usr/local/bin/", c.dir+"/bin/", "/usr/sbin/", "").Replace(script)
 }
 
 // newGateway is a container that runs the gateway: rcc-gateway-sync itself,
@@ -255,6 +256,79 @@ func TestSelfInviteLimit(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err == nil || bytes.Contains(out, []byte("exp=")) {
 			t.Errorf("%v accepted", bad)
 		}
+	}
+}
+
+// sshd serves the gateway's own configuration to ssh run by this test: run
+// logs in as the current user with the key file key.
+func (c *container) sshd() (run func(key, command string) (string, error)) {
+	sshd, err := exec.LookPath("/usr/sbin/sshd")
+	if err != nil || os.Getuid() == 0 {
+		c.t.Skip("needs sshd, and a user it lets in")
+	}
+	host := filepath.Join(c.dir, "etc/ssh/keys/ssh_host_ed25519_key")
+	os.Remove(host)
+	c.write("etc/ssh/rcc_gateway_hostkey.pub", c.keygen(host)+"\n")
+	for _, f := range []string{"rcc-gateway-cmd", "rcc-self-invite"} {
+		b, _ := os.ReadFile(f)
+		c.write("bin/"+f, c.inside(string(b)))
+	}
+	// As sudo of the image does it, for this one program.
+	c.write("bin/sudo", "#!/bin/sh\nshift\nSUDO_USER=$(id -un) exec \"$@\"\n")
+	b, _ := os.ReadFile("sshd_gateway_config")
+	conf := strings.NewReplacer("ForceCommand ", "ForceCommand PATH="+c.dir+"/bin:$PATH ", "UsePAM yes", "UsePAM no\nStrictModes no").Replace(c.inside(string(b)))
+	c.write("etc/ssh/sshd_gateway_config", conf)
+	c.write("etc/ssh/sshd_gateway_users.conf", "")
+	return func(key, command string) (string, error) {
+		out, err := exec.Command("ssh", "-F", "none", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
+			"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+			"-o", "ProxyCommand="+sshd+" -i -f "+c.dir+"/etc/ssh/sshd_gateway_config 2>/dev/null", "gateway", command).CombinedOutput()
+		return string(out), err
+	}
+}
+
+// keygen makes a key pair in file and returns the public half, without its comment.
+func (c *container) keygen(file string) string {
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", file).CombinedOutput(); err != nil {
+		c.t.Skipf("ssh-keygen: %v %s", err, out)
+	}
+	b, _ := os.ReadFile(file + ".pub")
+	return strings.Join(strings.Fields(string(b))[:2], " ")
+}
+
+// The key of an invite, used or not, gets nobody another invite: that one
+// could get the next, and an invite would last for ever.
+func TestOnlyDevicesInvite(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	c := newContainer(t)
+	c.write("etc/remote-cc/gateway/users", me.Username+"\n")
+	for _, d := range []string{"etc/ssh/keys", "etc/remote-cc/keys/" + me.Username} {
+		os.MkdirAll(filepath.Join(c.dir, d), 0o755)
+	}
+	run := c.sshd()
+	device, invite := filepath.Join(c.dir, "device"), filepath.Join(c.dir, "invite")
+	keys := "etc/remote-cc/keys/" + me.Username + "/authorized_keys"
+	enrolled := `from="*" ` + c.keygen(device) + " laptop\n"
+	pub := c.keygen(invite)
+	c.write("etc/remote-cc/invites/"+me.Username, `restrict,port-forwarding,permitopen="rcc-alice:22" `+pub+" rcc-invite-0123456789abcdef\n")
+	c.write(keys, enrolled+`restrict,command="/usr/local/bin/rcc-enroll 0123456789abcdef" `+pub+" rcc-invite-0123456789abcdef\n")
+
+	ask := "invite " + keyB + " 00000000000000aa 168"
+	if out, err := run(invite, "hostkey"); err != nil {
+		t.Fatalf("the invite's key does not get in: %v %s", err, out)
+	}
+	if out, err := run(invite, ask); err == nil {
+		t.Errorf("an unused invite made another one: %s", out)
+	}
+	c.write(keys, enrolled)
+	if out, err := run(invite, ask); err == nil || strings.Contains(c.read("etc/remote-cc/invites/"+me.Username), "00aa") {
+		t.Errorf("a used invite made another one: %s", out)
+	}
+	if out, err := run(device, ask); err != nil || !strings.Contains(out, "exp=") {
+		t.Errorf("a device could not invite another: %v %s", err, out)
 	}
 }
 
