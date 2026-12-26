@@ -226,12 +226,85 @@ func TestEnrollAtOnce(t *testing.T) {
 	}
 }
 
+// shareKeys gives the gateway the key file of the user's container, as the
+// server's mounts do.
+func (c *container) shareKeys(user string) {
+	os.MkdirAll(filepath.Join(c.dir, "etc/remote-cc/keys"), 0o755)
+	if err := os.Symlink("../userkeys", filepath.Join(c.dir, "etc/remote-cc/keys", user)); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// Invites that were used, or withdrawn with device remove, make room for new
+// ones; and they cannot pile up without end.
+func TestUsedInvitesDoNotCount(t *testing.T) {
+	c := newContainer(t)
+	c.write("etc/remote-cc/gateway/users", "alice\n")
+	c.shareKeys("alice")
+	invite := func(i int) error {
+		cmd := c.command("rcc-self-invite", "ssh-ed25519", strings.Fields(keyA)[1], fmt.Sprintf("%016x", i), "2")
+		cmd.Env = append(cmd.Env, "SUDO_USER=alice")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		c.write(userKeys, c.read(userKeys)+inviteLine(fmt.Sprintf("%016x", i)))
+		return nil
+	}
+	for i := range 8 {
+		if err := invite(i); err != nil {
+			t.Fatalf("invite %d, after as many were used: %v", i+1, err)
+		}
+		join := c.command("rcc-enroll", fmt.Sprintf("%016x", i))
+		join.Stdin = strings.NewReader(keyB + " device\n")
+		if out, err := join.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+	}
+	for i := range 5 {
+		if err := invite(100 + i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := invite(200); err == nil || !strings.Contains(err.Error(), "5 invites") {
+		t.Errorf("a sixth unused invite: %v", err)
+	}
+	n := 0
+	for ; n < 100; n++ {
+		c.write(userKeys, keyB+" device\n")
+		if invite(300+n) != nil {
+			break
+		}
+	}
+	if n < 20 || n == 100 {
+		t.Errorf("%d more, all used at once", n)
+	}
+	// The user's own file must not hold up the gateway.
+	os.Remove(filepath.Join(c.dir, userKeys))
+	if err := exec.Command("mkfifo", filepath.Join(c.dir, userKeys)).Run(); err != nil {
+		t.Skip("needs mkfifo")
+	}
+	start := time.Now()
+	cmd := c.command("rcc-self-invite", "ssh-ed25519", strings.Fields(keyA)[1], "0123456789abcdef", "2")
+	cmd.Env = append(cmd.Env, "SUDO_USER=alice")
+	cmd.Run()
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("waited %v for a key file that is a pipe", d)
+	}
+}
+
 // The gateway half of a user's own invites: at most 5 at a time, also when
 // asked for at once.
 func TestSelfInviteLimit(t *testing.T) {
 	c := newContainer(t)
 	c.write("etc/remote-cc/gateway/users", "alice\n")
 	key := strings.Fields(keyA)[1]
+	var halves strings.Builder // the other ones, in alice's container
+	for i := range 12 {
+		halves.WriteString(inviteLine(fmt.Sprintf("%016x", i)))
+	}
+	c.shareKeys("alice")
+	c.write(userKeys, halves.String())
 	var wg sync.WaitGroup
 	for i := range 12 {
 		cmd := c.command("rcc-self-invite", "ssh-ed25519", key, fmt.Sprintf("%016x", i), "2")
