@@ -475,13 +475,25 @@ func forwardHere(st *yamux.Stream, ports []int, logf func(string, ...any)) {
 		st.Close()
 		return
 	}
-	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", line), 10*time.Second)
+	c, err := DialLoopback(port, 10*time.Second)
 	if err != nil {
 		logf("forward to port %d here: %v", port, err)
 		st.Close()
 		return
 	}
 	splice(st, c)
+}
+
+// DialLoopback connects to port on this computer: a program that listens on
+// "localhost" may have got 127.0.0.1 or ::1.
+func DialLoopback(port int, timeout time.Duration) (net.Conn, error) {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), timeout)
+	if err != nil {
+		if c, err6 := net.DialTimeout("tcp", net.JoinHostPort("::1", strconv.Itoa(port)), timeout); err6 == nil {
+			return c, nil
+		}
+	}
+	return c, err
 }
 
 // streamListener hands out the command streams daemonStreams sorted out.
