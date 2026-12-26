@@ -407,3 +407,27 @@ func TestSetupAgainKeepsSettings(t *testing.T) {
 	}
 	check(out, "RCC_PUBLISH=4000:22", "bind=")
 }
+
+// A second server on the host needs directories of its own: taking the first
+// one's over would leave its users behind.
+func TestSetupKeepsToItsServer(t *testing.T) {
+	if !exists("/dev/fuse") {
+		t.Skip("needs /dev/fuse")
+	}
+	h := newFakeHost(t, "alice")
+	env := h.read(filepath.Join(h.dir, ".env"))
+	for _, p := range [][]string{{"GW=two-gateway", "NET=two", "PORT=2223"}, {"DATA=" + h.data + "2"}} {
+		if _, err := h.run("server/init.sh", "", initParams(p...)...); err == nil || h.composeLog() != "" ||
+			h.read(filepath.Join(h.dir, ".env")) != env || !strings.Contains(h.stderr, "--install-dir") {
+			t.Errorf("%v took the server over: %v %q", p, err, h.stderr)
+		}
+	}
+	// Its own name and data are no change, nor are any once it was removed.
+	if _, err := h.run("server/init.sh", "", initParams("GW=net-gateway", "NET=net", "DATA="+h.data)...); err != nil {
+		t.Error(err)
+	}
+	h.run("server/remove.sh", "", "PURGE=0")
+	if _, err := h.run("server/init.sh", "", initParams("GW=two-gateway", "NET=two")...); err != nil {
+		t.Error(err)
+	}
+}

@@ -16,8 +16,16 @@ publish=$(have RCC_PUBLISH)   # PORT:22 or ADDRESS:PORT:22
 old_port=$(have RCC_PORT)
 PORT=${PORT:-${old_port:-2222}}
 [ -n "$BIND" ] || { BIND=${publish%":$old_port:22"}; [ "$BIND" != "$publish" ] || BIND=""; }
-DATA=${DATA:-$(have RCC_DATA)}; DATA=${DATA:-/var/lib/remote-cc}
-NET=${NET:-$(have RCC_NETWORK)}; NET=${NET:-remote-cc}
+old_data=$(have RCC_DATA)
+old_net=$(have RCC_NETWORK); old_net=${old_net:-remote-cc}
+DATA=${DATA:-${old_data:-/var/lib/remote-cc}}
+NET=${NET:-$old_net}
+# Taking another name or data dir would leave this server's users and its old
+# gateway behind.
+if [ -f "$DIR/multi-user" ] && [ -n "$old_data" ] && { [ "$NET" != "$old_net" ] || [ "$DATA" != "$old_data" ]; }; then
+  echo "rcc: $DIR already holds the server $old_net, with its data in $old_data; another server needs its own --install-dir, --data and --port ('server remove' first to replace this one)" >&2
+  exit 3
+fi
 GW=${GW:-$(have RCC_GATEWAY)}; GW=${GW:-$NET-gateway}
 case "$BIND" in
   0.0.0.0|"*") BIND="" ;;   # an explicit 0.0.0.0 would make Docker skip IPv6
