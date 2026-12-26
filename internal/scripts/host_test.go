@@ -243,7 +243,6 @@ func TestUserAddKeepsSessions(t *testing.T) {
 
 // Two admins at once lose neither one's user.
 func TestConcurrentUserAdd(t *testing.T) {
-	needsFlock(t)
 	h := newFakeHost(t, "alice")
 	mktemp, _ := exec.LookPath("mktemp")
 	h.tool("mktemp", "sleep 0.2; exec "+mktemp+" \"$@\"\n") // widens the race

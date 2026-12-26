@@ -17,7 +17,8 @@ import (
 // or looping: a container that ends again and again), and logs every
 // "compose up" with its directory to $FAKE/compose.log. While
 // $FAKE/compose-fails exists, compose fails with status 7 in every directory
-// whose path contains that file's text. $FAKE/c/<container>/evil is run
+// whose path contains that file's text; $FAKE/compose-hook is run in each
+// "compose". $FAKE/c/<container>/evil is run
 // instead of any sh the scripts start in that container: its user is root there.
 const fakeDocker = `#!/bin/sh
 st="$FAKE/c"
@@ -25,6 +26,7 @@ case "$1" in
 compose)
   [ "$2" = version ] && exit 0
   echo "$(pwd) $*" >> "$FAKE/compose.log"
+  if [ -f "$FAKE/compose-hook" ]; then . "$FAKE/compose-hook"; fi
   if [ -f "$FAKE/compose-fails" ] && pwd | grep -qF -- "$(cat "$FAKE/compose-fails")"; then exit 7; fi
   exit 0 ;;
 inspect)
@@ -100,8 +102,10 @@ type fakeHost struct {
 
 func newFakeHost(t *testing.T, users ...string) *fakeHost {
 	t.Helper()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("needs sh")
+	for _, p := range []string{"sh", "flock"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip("needs " + p)
+		}
 	}
 	root := t.TempDir()
 	h := &fakeHost{t: t, sh: cmp.Or(os.Getenv("RCC_TEST_SH"), "sh"), fake: filepath.Join(root, "fake"), dir: filepath.Join(root, "opt"),

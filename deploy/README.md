@@ -14,7 +14,7 @@
 
 ## 部署
 
-宿主机需要 `/dev/fuse`。Docker（含 compose 插件）可以事先装好，也可以加 `--install-docker` 让 remote-cc 用 get.docker.com 的官方脚本安装。
+宿主机需要 `/dev/fuse` 和 `flock`（util-linux，常见的发行版都自带）。Docker（含 compose 插件）可以事先装好，也可以加 `--install-docker` 让 remote-cc 用 get.docker.com 的官方脚本安装。
 
 ```sh
 remote-cc server setup root@<服务器>                     # 能用 root 登录时
@@ -79,7 +79,7 @@ remote-cc server list --forget root@<服务器>  # 从列表里删掉已经不�
   - 出口主机只在有 `--rcb` 会话时推迟，同样自动完成。
   - `server user list` 的 UPDATE 列显示 `pending`，出口主机在等待时多一行说明；它还会在后台进程没在运行时（例如宿主机重启后）重新启动它。后台进程的输出在 systemd 日志里（`journalctl -u rcc-pending-<实例名>`），没有 systemd 时在 `<安装目录>/pending-worker.log`。
   - 加 `--force` 立即重建全部容器，断开正在进行的会话。原理见 [docs/architecture.md](../docs/architecture.md#服务器布局)。
-- 重建失败、或者中途断开连接时，再执行一次就会接着做。两个管理员同时操作时，后来的等前一个完成。
+- 重建失败、或者中途断开连接时，宿主机上的后台进程会接着做完，再执行一次也可以。两个管理员同时操作时，后来的等前一个完成。
 - `--image` 把网关和所有用户容器换成指定镜像，之后的 `server update` 继续用它。取不到这个镜像时什么都不改。
 - `server update` 会启动停止的容器，检查并修正每个容器到出口主机的挂载，部署了出口主机时也一起更新它（见下文「出口主机」）。
 - 你的电脑在 `~/.ssh/remote-cc/servers.json` 里记住 `server setup`、`server init`、`server migrate`、`server update` 操作过的服务器（ssh 目标、命令行上的 ssh 参数、安装目录），`server remove` 时删除。

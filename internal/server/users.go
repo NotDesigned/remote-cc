@@ -201,7 +201,7 @@ func UserRebuild(c Config, name string, force bool) error {
 	}
 	defer conn.Close()
 	fmt.Fprintf(os.Stderr, "rcc: rebuilding rcc-%s on %s …\n", name, c.Dest)
-	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "FORCE", remote.Bool(force)),
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "FORCE", remote.Bool(force))+c.workerParam(),
 		scripts.Host("server/user-rebuild.sh"))
 	if err != nil {
 		return fmt.Errorf("server user rebuild failed: %w", err)

@@ -17,12 +17,13 @@ docker compose version >/dev/null 2>&1 || { echo "rcc: the docker compose plugin
 # lock_server: from here on, no other admin command and not the pending-update
 # worker changes the server in $DIR. Held until the script ends.
 lock_server() {
-  command -v flock >/dev/null && [ -d "$DIR" ] || return 0
+  command -v flock >/dev/null || { echo "rcc: flock (util-linux) is missing on this host" >&2; exit 3; }
+  [ -d "$DIR" ] || return 0
   ( umask 077; : >> "$DIR/.lock" )
   exec 7>"$DIR/.lock"
   flock -n 7 || {
     echo "rcc: waiting for another remote-cc command on this server …" >&2
-    flock -w 900 7 || { echo "rcc: that command is still running; try again later" >&2; exit 3; }
+    flock -w "${LOCK_WAIT:-900}" 7 || { echo "rcc: that command is still running; try again later" >&2; exit 3; }
   }
 }
 
@@ -83,12 +84,18 @@ active_sessions() { in_container "$1" sh -c "$(count_sh)"'; echo $n' 2>/dev/null
 # shellcheck disable=SC2016 # expanded by the container's sh
 rcb_sessions() { in_container "$1" sh -c "$(count_sh)"'; echo $r' 2>/dev/null | count; }
 
-# Deferred updates. The update-pending mark of a user (users/NAME/) or of the
-# egress host (egress/) says that its container must be recreated from the
-# compose file next to it. It is set before that file changes and cleared once
-# the new container is up, so neither a failure nor a run cut short is lost.
-# Containers in use keep their mark; a worker on the host (server/pending.sh)
-# recreates them once nothing uses them any more.
+# Deferred updates. The update-pending mark of a user (users/NAME/), of the
+# egress host (egress/) or of the gateway (the install dir itself) says that
+# its container must be recreated from the compose file next to it. It is set
+# before that file changes and cleared once the new container is up, so neither
+# a failure nor a run cut short is lost. Containers in use keep their mark; a
+# worker on the host (server/pending.sh) recreates them once nothing uses them
+# any more.
+#
+# A script marks everything it will recreate and starts the worker before it
+# recreates the first: when the admin's connection goes away, the next write
+# to it ends docker compose or the script, wherever it is, and the worker,
+# which waits for the lock, does the rest.
 #
 # Inside a user container, /run/rcc-start.lock (flock) orders the two sides:
 # a session start (client/session.sh) holds it from its check until its
@@ -141,12 +148,17 @@ recreate_user() {
   fi
 }
 
-# renew_user NAME COMPOSE: give rcc-NAME the compose file COMPOSE and recreate
-# it, unless sessions run in it (and FORCE is not 1): then it stays pending.
-# Adds NAME to updated, pending or failed.
-renew_user() {
+# stage_user NAME COMPOSE: rcc-NAME is to be recreated from the compose file
+# COMPOSE.
+stage_user() {
   mark_pending "users/$1"
   printf '%s\n' "$2" | replace_file "$DIR/users/$1/compose.yml"
+}
+
+# renew_user NAME: recreate the staged rcc-NAME, unless sessions run in it (and
+# FORCE is not 1): then it stays pending. Adds NAME to updated, pending or
+# failed.
+renew_user() {
   if [ "${FORCE:-0}" = 1 ] || rn_n=$(claim_user "$1"); then
     if recreate_user "$1"; then updated="$updated $1"; else failed="$failed rcc-$1"; fi
   else
@@ -157,11 +169,19 @@ renew_user() {
 updated=""; pending=""; failed=""
 
 # user_current NAME COMPOSE IMAGE_ID: whether rcc-NAME already is what
-# renew_user would make it.
+# stage_user and renew_user would make it.
 user_current() {
   [ ! -f "$DIR/users/$1/update-pending" ] && [ "$(docker inspect -f '{{.Image}}' "rcc-$1" 2>/dev/null)" = "$3" ] &&
     [ "$2" = "$(cat "$DIR/users/$1/compose.yml" 2>/dev/null)" ] && [ "$(compose_project "rcc-$1")" = "rcc-$1" ] &&
     [ "$(egress_src "rcc-$1")" = "$DATA/egress/users/$1" ]
+}
+
+# recreate_gateway: replace the gateway with a container from its compose file.
+# It keeps no session state and its host keys live in <data>/gateway/ssh, so
+# sessions passing through it reconnect to the new one by themselves.
+recreate_gateway() {
+  mark_pending .
+  (cd "$DIR" && docker compose up -d --force-recreate >&2) && rm -f "$DIR/update-pending"
 }
 
 # recreate_egress: replace the egress host with a container from its compose
@@ -180,8 +200,10 @@ egress_busy() {
   echo "$eb"
 }
 
-# any_pending: whether a user (in the list) or the egress host is pending.
+# any_pending: whether the gateway, a user (in the list) or the egress host is
+# pending.
 any_pending() {
+  [ ! -f "$DIR/update-pending" ] || return 0
   [ ! -f "$DIR/egress/update-pending" ] || return 0
   for ap_n in $(user_names); do [ ! -f "$DIR/users/$ap_n/update-pending" ] || return 0; done
   return 1

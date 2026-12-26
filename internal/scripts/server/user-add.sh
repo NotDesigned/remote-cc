@@ -29,12 +29,10 @@ if ! user_names | grep -qx "$NAME"; then
 fi
 docker exec "$GW" rcc-gateway-sync >&2
 compose=$(printf '%s' "$COMPOSE_B64" | base64 -d)
-if user_current "$NAME" "$compose" "$(image_id "$IMAGE")"; then
-  ensure_up "rcc-$NAME"
-else
-  renew_user "$NAME" "$compose"
-fi
+current=1
+user_current "$NAME" "$compose" "$(image_id "$IMAGE")" || { current=0; stage_user "$NAME" "$compose"; }
 start_worker
+if [ "$current" = 1 ]; then ensure_up "rcc-$NAME"; else renew_user "$NAME"; fi
 [ -z "$failed" ] || exit 4
 [ -z "$pending" ] || echo "rcc: sessions run in rcc-$NAME; it gets the server's current version once they end" >&2
 wait_up "rcc-$NAME" "$GW" || { docker logs --tail 30 "rcc-$NAME" >&2; exit 4; }

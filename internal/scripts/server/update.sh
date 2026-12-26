@@ -72,27 +72,30 @@ fi
 if [ "$gw_changed" = 0 ] && [ -z "$changed" ] && [ "$egress_changed" = 0 ]; then echo "uptodate=1"; exit 0; fi
 ids() { for c in $containers; do docker inspect -f '{{.Id}}' "$c" 2>/dev/null || true; done; }   # some may be missing
 ids0=$(ids)
-# The gateway is recreated even while sessions run: it keeps no session
-# state and its host keys live in <data>/gateway/ssh, so sessions passing
-# through it reconnect to the new one by themselves.
+# The background worker of rcc 0.9.2 and older does not take the server's lock: it
+# would recreate the marked containers a second time.
+systemctl --no-ask-password stop "rcc-pending-$NET" >/dev/null 2>&1 || true
 if [ "$gw_changed" = 1 ]; then
   mark_pending .
   printf '%s\n' "$gw_new" | replace_file "$DIR/compose.yml"
-  docker compose up -d --force-recreate >&2
-  rm -f update-pending
+fi
+for n in $changed; do stage_user "$n" "$user_new"; done
+if [ "$egress_changed" = 1 ]; then
+  mark_pending egress
+  printf '%s\n' "$egress_new" | replace_file "$DIR/egress/compose.yml"
+fi
+start_worker
+# Even while sessions run: they reconnect.
+if [ "$gw_changed" = 1 ]; then
+  recreate_gateway
   echo "gateway=updated"
 fi
-# The background worker of rcc 0.9.2 and older does not take the server's lock: it
-# would recreate the marked containers a second time. start_worker starts ours.
-systemctl --no-ask-password stop "rcc-pending-$NET" >/dev/null 2>&1 || true
-for n in $changed; do renew_user "$n" "$user_new"; done
+for n in $changed; do renew_user "$n"; done
 [ -z "$updated" ] || echo "updated=${updated# }"
 [ -z "$pending" ] || echo "pending=${pending# }"
 # The egress host: recreating it cuts --rcb sessions off their node.
 egress_status=0
 if [ "$egress_changed" = 1 ]; then
-  mark_pending egress
-  printf '%s\n' "$egress_new" | replace_file "$DIR/egress/compose.yml"
   busy=0
   [ "$FORCE" = 1 ] || busy=$(egress_busy)
   if [ "$busy" != 0 ]; then
@@ -103,7 +106,6 @@ if [ "$egress_changed" = 1 ]; then
     egress_status=$?
   fi
 fi
-start_worker
 # Images still used by a pending container are kept.
 docker image prune -f --filter "label=org.opencontainers.image.source=https://github.com/NotDesigned/remote-cc" >/dev/null 2>&1 || true
 echo "after=$(claude_version "$GW")"
