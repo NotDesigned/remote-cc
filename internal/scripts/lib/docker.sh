@@ -364,6 +364,10 @@ count_keys() {
   in_container "$1" sh -c '{ grep -v rcc-invite- "$1" || true; } | grep -c " " || true' sh "$userkeys" 2>/dev/null | count -
 }
 
+# clean_path: the path on stdin in the form Docker reports it in. .env may hold
+# one as it was typed (rcc <= 0.11).
+clean_path() { sed 's#//*#/#g; s#\(.\)/$#\1#'; }
+
 # load_server: read the multi-user deployment in $DIR into DATA IMAGE PORT GW
 # NET PUBLIC_HOST ("": the address the admin uses).
 # shellcheck disable=SC2034 # the variables are for the calling script
@@ -376,7 +380,7 @@ load_server() {
     fi
     exit 3
   fi
-  DATA=$(sed -n 's/^RCC_DATA=//p' "$DIR/.env")
+  DATA=$(sed -n 's/^RCC_DATA=//p' "$DIR/.env" | clean_path)
   IMAGE=$(sed -n 's/^RCC_IMAGE=//p' "$DIR/.env")
   PORT=$(sed -n 's/^RCC_PORT=//p' "$DIR/.env"); PORT=${PORT:-2222}
   GW=$(sed -n 's/^RCC_GATEWAY=//p' "$DIR/.env"); GW=${GW:-remote-cc-gateway}

@@ -218,3 +218,23 @@ func TestSessionTarget(t *testing.T) {
 		t.Errorf("--rcb, not linked: %v", err)
 	}
 }
+
+// Paths on the server are compared with what Docker says there, which has
+// them in their shortest form.
+func TestServerPaths(t *testing.T) {
+	in := func(o, v string) *invocation {
+		return &invocation{pos: []string{"root@h"}, str: map[string]string{o: v}}
+	}
+	c, err := serverConfig(in("--data", "/srv//rcc/"))
+	if err != nil || c.DataDir != "/srv/rcc" {
+		t.Errorf("--data: %q %v", c.DataDir, err)
+	}
+	if c, err = serverConfig(in("--install-dir", "/opt/rcc/")); err != nil || c.InstallDir != "/opt/rcc" {
+		t.Errorf("--install-dir: %q %v", c.InstallDir, err)
+	}
+	for o, v := range map[string]string{"--data": "rcc", "--install-dir": "~/rcc", "--public-host": "https://cc.example.com"} {
+		if _, err := serverConfig(in(o, v)); err == nil || !strings.Contains(err.Error(), o) {
+			t.Errorf("%s %s: %v", o, v, err)
+		}
+	}
+}

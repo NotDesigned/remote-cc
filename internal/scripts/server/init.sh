@@ -16,7 +16,7 @@ publish=$(have RCC_PUBLISH)   # PORT:22 or ADDRESS:PORT:22
 old_port=$(have RCC_PORT)
 PORT=${PORT:-${old_port:-2222}}
 [ -n "$BIND" ] || { BIND=${publish%":$old_port:22"}; [ "$BIND" != "$publish" ] || BIND=""; }
-old_data=$(have RCC_DATA)
+old_data=$(have RCC_DATA | clean_path)
 old_net=$(have RCC_NETWORK); old_net=${old_net:-remote-cc}
 DATA=${DATA:-${old_data:-/var/lib/remote-cc}}
 NET=${NET:-$old_net}

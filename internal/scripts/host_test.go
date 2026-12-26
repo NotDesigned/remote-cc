@@ -456,3 +456,18 @@ func TestSetupKeepsToItsServer(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A data directory given with a slash at its end, as servers have it from
+// older versions: Docker reports the mounts without the double slash.
+func TestDataDirWithSlash(t *testing.T) {
+	h := newFakeHost(t, "alice")
+	env := filepath.Join(h.dir, ".env")
+	h.write(env, strings.Replace(h.read(env), h.data+"\n", h.data+"/\n", 1))
+	h.run("server/update.sh", "", updateParams()...)
+	if out, err := h.run("server/update.sh", "", updateParams()...); err != nil || !strings.Contains(out, "uptodate=1") {
+		t.Errorf("never up to date: %v %q", err, out)
+	}
+	if out, err := h.run("server/init.sh", "", initParams("DATA="+h.data)...); err != nil {
+		t.Errorf("setup takes it for another directory: %v %q", err, out)
+	}
+}
