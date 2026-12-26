@@ -219,14 +219,15 @@ func TestForwardedPort(t *testing.T) {
 	if line != "ping\n" {
 		t.Errorf("through the forward: %q", line)
 	}
-	if b, _ := os.ReadFile(filepath.Join(h.run, "ide", strconv.Itoa(port)+".lock")); string(b) != `{"transport":"ws"}` {
-		t.Errorf("lock file %q", b)
-	}
-	// The taken port's replacement, as Claude Code saw it (checked while it
-	// runs: the session's directory goes when it ends).
+	// Claude Code starts once the files are there, and the session's directory
+	// goes when it ends: both are checked while it runs.
 	for i := 0; i < 100 && !strings.Contains(stdout.String(), "\n"); i++ {
 		time.Sleep(20 * time.Millisecond)
 	}
+	if b, _ := os.ReadFile(filepath.Join(h.run, "ide", strconv.Itoa(port)+".lock")); string(b) != `{"transport":"ws"}` {
+		t.Errorf("lock file %q", b)
+	}
+	// The taken port's replacement, as Claude Code saw it.
 	var q string
 	if f := strings.Fields(stdout.String()); len(f) == 2 && strings.HasPrefix(f[0], "http://127.0.0.1:") {
 		q = f[1]
