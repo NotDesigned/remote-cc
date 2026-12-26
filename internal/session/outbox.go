@@ -22,11 +22,12 @@ type outbox struct {
 	done  chan struct{} // closed: nothing is sent any more
 }
 
-// newOutbox sends to pc until stop is closed.
-func newOutbox(pc *proto.Conn, stop <-chan struct{}) *outbox {
+// newOutbox sends to pc, once opened is closed, until stop is.
+func newOutbox(pc *proto.Conn, opened, stop <-chan struct{}) *outbox {
 	o := &outbox{more: make(chan struct{}, 1), done: make(chan struct{})}
 	go func() {
 		defer close(o.done)
+		<-opened
 		for {
 			select {
 			case <-stop:

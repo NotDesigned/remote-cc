@@ -394,6 +394,39 @@ func TestLostAgainWithOutputWaiting(t *testing.T) {
 	h.waitOutput("got:one")
 }
 
+// A connection lost while the session starts, with large files on their way
+// to the daemon, is made again as well.
+func TestLostWhileStarting(t *testing.T) {
+	h, _ := newHarness(t, `wc -c < "$RUN/a"; sleep 60`, time.Minute)
+	t.Setenv("RUN", h.run)
+	stdinR, _ := io.Pipe()
+	go Run(ClientConfig{Token: "tok",
+		Connect: func(first bool) (io.ReadWriteCloser, error) {
+			c, err := h.connect(first)
+			if err == nil && first {
+				return &endsAfter{ReadWriteCloser: c, n: 100 << 10}, nil
+			}
+			return c, err
+		},
+		Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+		Commands: echo, Stdin: stdinR, Stdout: &h.out, Stderr: io.Discard,
+		RunFiles: map[string][]byte{"a": make([]byte, 1<<20)}})
+	h.waitOutput("1048576")
+}
+
+// endsAfter is a connection that ends once n bytes were written.
+type endsAfter struct {
+	io.ReadWriteCloser
+	n int
+}
+
+func (c *endsAfter) Write(p []byte) (int, error) {
+	if c.n -= len(p); c.n < 0 {
+		c.Close()
+	}
+	return c.ReadWriteCloser.Write(p)
+}
+
 // slow sends 32 KiB in 100 ms.
 type slow struct{ io.ReadWriteCloser }
 

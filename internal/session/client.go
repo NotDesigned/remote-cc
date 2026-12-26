@@ -196,19 +196,14 @@ func Run(cfg ClientConfig) (int, error) {
 		return 1, err
 	}
 	pc := proto.NewConn(ts)
-	for name, b := range cfg.RunFiles {
-		if err := pc.Write(tFile, []byte(name)); err != nil {
-			return 1, err
-		}
-		if _, err := (proto.ChunkWriter{C: pc, T: tData}).Write(b); err != nil {
-			return 1, err
-		}
-	}
-	if err := pc.WriteJSON(tOpen, Open{Size: cfg.size(), Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin,
-		Ports: cfg.Ports, IDE: cfg.IDE}); err != nil {
-		return 1, err
-	}
-	out := newOutbox(pc, ended)
+	// Not waited for here: files take a while on a slow link, and if it goes
+	// down meanwhile, only the loop below brings it back.
+	opened := make(chan struct{})
+	go func() {
+		defer close(opened)
+		openTerminal(pc, cfg)
+	}()
+	out := newOutbox(pc, opened, ended)
 	go cfg.Commands(daemonStreams(mux, cfg.Ports, cfg.Logf))
 
 	if cfg.Terminal != nil && !cfg.Pipe {
@@ -223,7 +218,10 @@ func Run(cfg ClientConfig) (int, error) {
 	case !cfg.Pipe:
 		go forwardKeys(cfg.Stdin, out, gate)
 	case !cfg.NoStdin:
-		go forwardStdin(cfg.Stdin, pc)
+		go func() {
+			<-opened
+			forwardStdin(cfg.Stdin, pc)
+		}()
 	}
 	results := make(chan result, 1)
 	go func() { results <- readTerminal(pc, stdout, cfg.Stderr, cfg.Pipe) }()
@@ -415,6 +413,17 @@ func openStreams(mux *yamux.Session, cfg ClientConfig) (terminal *yamux.Stream, 
 		go cfg.ExtraFiles(dir, st)
 	}
 	return open(string(kindTerminal))
+}
+
+// openTerminal sends what the daemon needs to start Claude Code. A failure
+// also ends the reading of pc, which tells of it.
+func openTerminal(pc *proto.Conn, cfg ClientConfig) {
+	for name, b := range cfg.RunFiles {
+		pc.Write(tFile, []byte(name))
+		proto.ChunkWriter{C: pc, T: tData}.Write(b)
+	}
+	pc.WriteJSON(tOpen, Open{Size: cfg.size(), Env: cfg.Env, Pipe: cfg.Pipe, NoStdin: cfg.NoStdin,
+		Ports: cfg.Ports, IDE: cfg.IDE})
 }
 
 // daemonStreams sorts the streams the daemon opens: connections to a
