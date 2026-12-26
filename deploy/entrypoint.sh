@@ -13,6 +13,9 @@ if [ "${RCC_ROLE:-}" = gateway ]; then
   # Readable by the gateway accounts (rcc-gateway-cmd hostkey); keys/ is 0700.
   install -m 644 /etc/ssh/keys/ssh_host_ed25519_key.pub /etc/ssh/rcc_gateway_hostkey.pub
   mkdir -p /etc/remote-cc/gateway /etc/remote-cc/keys
+  # An sshd that was killed leaves its pid file, which a restart keeps: the
+  # pid is this script's now (or nobody's), and the sync would end it.
+  rm -f /run/sshd-gateway.pid
   rcc-gateway-sync
   exec /usr/sbin/sshd -D -e -f /etc/ssh/sshd_gateway_config -o PidFile=/run/sshd-gateway.pid
 fi

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -56,10 +57,71 @@ func (c *container) command(script string, args ...string) *exec.Cmd {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	s := strings.NewReplacer("/etc/remote-cc", c.dir+"/etc/remote-cc", "/run/", c.dir+"/run/").Replace(string(b))
-	cmd := exec.Command("sh", append([]string{"-c", s, script}, args...)...)
+	cmd := exec.Command("sh", append([]string{"-c", c.inside(string(b)), script}, args...)...)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(c.dir, "bin")+":"+os.Getenv("PATH"))
 	return cmd
+}
+
+// inside is a script with the container's paths moved into dir.
+func (c *container) inside(script string) string {
+	return strings.NewReplacer("/etc/remote-cc", c.dir+"/etc/remote-cc", "/run/", c.dir+"/run/", "/etc/ssh/", c.dir+"/etc/ssh/",
+		"/usr/sbin/", "").Replace(script)
+}
+
+// newGateway is a container that runs the gateway: rcc-gateway-sync itself,
+// and stand-ins for the accounts and sshd, which answer as Debian's do.
+func newGateway(t *testing.T, users string) *container {
+	c := newContainer(t)
+	for _, d := range []string{"etc/ssh/keys", "etc/remote-cc/keys"} {
+		if err := os.MkdirAll(filepath.Join(c.dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []string{"ed25519", "ecdsa", "rsa"} {
+		c.write("etc/ssh/keys/ssh_host_"+k+"_key", "key\n")
+	}
+	c.write("etc/ssh/keys/ssh_host_ed25519_key.pub", "ssh-ed25519 AAAA\n")
+	c.write("etc/remote-cc/gateway/users", users)
+	c.write("etc/passwd", "root:*:0:0:root:/root:/bin/bash\ngames:*:5:60:games:/usr/games:/usr/sbin/nologin\n")
+	c.write("bin/id", "#!/bin/sh\ngrep \"^$1:\" "+c.dir+"/etc/passwd\n")
+	c.write("bin/getent", "#!/bin/sh\n[ $# = 2 ] || exec cat "+c.dir+"/etc/passwd\ngrep \"^$2:\" "+c.dir+"/etc/passwd\n")
+	c.write("bin/useradd", "#!/bin/sh\nfor name; do :; done\necho \"$name:*:2000:65534::/:/bin/sh\" >> "+c.dir+"/etc/passwd\n")
+	c.write("bin/usermod", "#!/bin/sh\n")
+	c.write("bin/sshd", "#!/bin/sh\n[ \"$1\" = -t ] || echo started > "+c.dir+"/sshd\n")
+	sync, _ := os.ReadFile("rcc-gateway-sync")
+	c.write("bin/rcc-gateway-sync", c.inside(string(sync)))
+	return c
+}
+
+// start runs the container's entrypoint and reports what it printed, and
+// whether it got as far as sshd.
+func (c *container) start() (string, bool) {
+	os.Remove(filepath.Join(c.dir, "sshd"))
+	cmd := c.command("entrypoint.sh")
+	cmd.Env = append(cmd.Env, "RCC_ROLE=gateway")
+	out, _ := cmd.CombinedOutput()
+	return string(out), c.read("sshd") != ""
+}
+
+// Docker starts a gateway that was killed, or whose host lost power, with the
+// files it had: the pid file of the sshd that is gone names nobody, or, as a
+// container's pids are the same each time, the entrypoint itself.
+func TestGatewayStartsAfterUncleanStop(t *testing.T) {
+	c := newGateway(t, "alice\n")
+	c.write("run/sshd-gateway.pid", "999999999\n")
+	if out, ok := c.start(); !ok {
+		t.Errorf("a pid of nobody: %s", out)
+	}
+	other := exec.Command("sleep", "30")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	c.write("run/sshd-gateway.pid", fmt.Sprintln(other.Process.Pid))
+	out, ok := c.start()
+	other.Process.Signal(syscall.SIGTERM)
+	if err := other.Wait(); !ok || err.Error() != "signal: terminated" {
+		t.Errorf("a pid that is somebody else's now: %v, sshd started %v: %s", err, ok, out)
+	}
 }
 
 const userKeys = "etc/remote-cc/userkeys/authorized_keys"
