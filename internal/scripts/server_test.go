@@ -18,7 +18,8 @@ import (
 // "compose up" with its directory to $FAKE/compose.log. While
 // $FAKE/compose-fails exists, compose fails with status 7 in every directory
 // whose path contains that file's text; $FAKE/compose-hook is run in each
-// "compose". $FAKE/c/<container>/evil is run
+// "compose". $FAKE/mounts/<path, / as _> names the containers that mount
+// <path>. $FAKE/c/<container>/evil is run
 // instead of any sh the scripts start in that container: its user is root there.
 const fakeDocker = `#!/bin/sh
 st="$FAKE/c"
@@ -45,6 +46,7 @@ inspect)
 image)
   [ "$2" = inspect ] || exit 0
   cat "$FAKE/img/$(echo "$5" | tr '/:' '__')" 2>/dev/null || exit 1 ;;
+ps) [ "$2 $3" != "-a --filter" ] || cat "$FAKE/mounts/$(echo "${4#volume=}" | tr / _)" 2>/dev/null || true ;;
 pull) echo "$2 $3" >> "$FAKE/pull.log" ;;
 start) echo true > "$st/$2/running" ;;
 top)

@@ -39,11 +39,15 @@ count() {
   echo "${c:-${1:-0}}"
 }
 
+# compose_dir CONTAINER: the dir of its compose project ("" when it has none or
+# does not exist).
+compose_dir() { docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$1" 2>/dev/null || true; }
+
 # owned_by CONTAINER DIR: fail unless CONTAINER is absent or was created by
 # the compose project in DIR. Never touch containers of other deployments or
 # unrelated projects.
 owned_by() {
-  wd=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$1" 2>/dev/null || true)
+  wd=$(compose_dir "$1")
   if [ -n "$wd" ] && [ "$wd" != "$2" ]; then
     echo "rcc: a container named $1 already exists and belongs to $wd; refusing to touch it (choose another name)" >&2
     exit 3

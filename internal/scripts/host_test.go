@@ -422,11 +422,19 @@ func TestSetupKeepsToItsServer(t *testing.T) {
 			t.Errorf("%v took the server over: %v %q", p, err, h.stderr)
 		}
 	}
+	// In a directory of its own, but over the first one's data.
+	mounted := h.data + "/gateway/ssh"
+	h.write(filepath.Join(h.fake, "mounts", strings.ReplaceAll(mounted, "/", "_")), "gw\n")
+	second := append(initParams("GW=two-gateway", "NET=two", "DATA="+h.data), "DIR="+h.dir+"2")
+	if _, err := h.run("server/init.sh", "", second...); err == nil || !strings.Contains(h.stderr, "--data") {
+		t.Errorf("two servers share their data: %v %q", err, h.stderr)
+	}
 	// Its own name and data are no change, nor are any once it was removed.
 	if _, err := h.run("server/init.sh", "", initParams("GW=net-gateway", "NET=net", "DATA="+h.data)...); err != nil {
 		t.Error(err)
 	}
 	h.run("server/remove.sh", "", "PURGE=0")
+	os.RemoveAll(filepath.Join(h.fake, "mounts"))
 	if _, err := h.run("server/init.sh", "", initParams("GW=two-gateway", "NET=two")...); err != nil {
 		t.Error(err)
 	}

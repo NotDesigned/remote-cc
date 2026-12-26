@@ -31,6 +31,9 @@ case "$BIND" in
   0.0.0.0|"*") BIND="" ;;   # an explicit 0.0.0.0 would make Docker skip IPv6
 esac
 owned_by "$GW" "$DIR"
+for c in $(docker ps -a --filter "volume=$DATA/gateway/ssh" --format '{{.Names}}'); do
+  [ "$(compose_dir "$c")" = "$DIR" ] || { echo "rcc: $DATA holds the data of another server (its gateway: $c); this one needs its own --data" >&2; exit 3; }
+done
 mkdir -p "$DATA/gateway/ssh" "$DATA/gateway/etc" "$DATA/keys" "$DATA/users" "$DATA/invites"
 chmod 700 "$DATA/gateway/ssh" "$DATA/users"
 touch "$DIR/multi-user"
