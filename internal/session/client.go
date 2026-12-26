@@ -290,6 +290,9 @@ func Run(cfg ClientConfig) (int, error) {
 		case r := <-results:
 			// Tell the daemon (it waits for this), and let it arrive.
 			ts.Close()
+			if r.err != nil || r.code > 128 { // killed by a signal
+				status.leave()
+			}
 			waitFlushed(link, done, 3*time.Second)
 			return r.code, r.err
 		case <-hangup:
@@ -304,6 +307,7 @@ func Run(cfg ClientConfig) (int, error) {
 			next, err := reconnect(cfg, link, status, gate.abort, hangup, netChanged, early)
 			early, quiet = nil, false
 			if err != nil {
+				status.leave()
 				return 1, err
 			}
 			done = next

@@ -574,6 +574,73 @@ func (h *harness) connectUnless(down *atomic.Bool) func(bool) (io.ReadWriteClose
 	}
 }
 
+// However rcc ends without Claude Code having put the terminal right, the
+// terminal is as it was before: cursor, keys, mouse, paste, main screen. What
+// rcc says last comes after that, or it would be on the alternate screen.
+func TestTerminalLeftAsFound(t *testing.T) {
+	const modes = "\x1b[?1049h\x1b[>5u\x1b[>4;2m\x1b[?2004h\x1b[?1004h\x1b[?1003h\x1b[?25l"
+	for name, c := range map[string]struct {
+		then  string // what Claude Code does after it has turned them on
+		end   func(h *harness, d *daemon, keys io.Writer, hangup chan struct{}, down *atomic.Bool)
+		reset bool
+		last  string
+	}{
+		"gave up": {"sleep 60", func(h *harness, d *daemon, keys io.Writer, _ chan struct{}, down *atomic.Bool) {
+			down.Store(true)
+			h.cut()
+			time.Sleep(200 * time.Millisecond)
+			keys.Write([]byte{3})
+		}, true, "\r\nrcc: gave up reconnecting\r\n"},
+		"ended on the server": {"sleep 60", func(h *harness, d *daemon, _ io.Writer, _ chan struct{}, down *atomic.Bool) {
+			down.Store(true)
+			h.cut()
+			d.end("test")
+			down.Store(false)
+		}, true, "\r\nrcc: " + endedMessage + "\r\n"},
+		"hung up during an outage": {"sleep 60", func(h *harness, d *daemon, _ io.Writer, hangup chan struct{}, down *atomic.Bool) {
+			down.Store(true)
+			h.cut()
+			time.Sleep(200 * time.Millisecond)
+			close(hangup)
+		}, true, ""},
+		"killed": {"kill -9 $$", nil, true, ""},
+		"exits":  {"printf bye; exit 3", nil, false, "bye"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, d := newHarness(t, `printf '`+strings.ReplaceAll(modes, "\x1b", `\033`)+`ready\n'; `+c.then, time.Minute)
+			stdinR, stdinW := io.Pipe()
+			hangup := make(chan struct{})
+			var down atomic.Bool
+			res := make(chan struct{})
+			go func() {
+				Run(ClientConfig{Token: "tok", Connect: h.connectUnless(&down),
+					Files:    func(rw io.ReadWriteCloser) error { io.Copy(io.Discard, rw); return nil },
+					Commands: echo, Stdin: stdinR, Stdout: &h.out, Stderr: &h.out, Hangup: hangup,
+					Terminal: fakeTerm{Size{Rows: 24, Cols: 80}},
+					Backoff:  func(int) time.Duration { return 50 * time.Millisecond }})
+				close(res)
+			}()
+			h.waitOutput("ready")
+			if c.end != nil {
+				c.end(h, d, stdinW, hangup, &down)
+			}
+			select {
+			case <-res:
+			case <-time.After(10 * time.Second):
+				t.Fatal("still running")
+			}
+			_, after, _ := strings.Cut(h.out.String(), "ready\r\n")
+			want := c.last
+			if c.reset {
+				want = resetTerminal + want
+			}
+			if after != want {
+				t.Errorf("after Claude Code's last output\n%q, want\n%q", after, want)
+			}
+		})
+	}
+}
+
 // winchScript prints the terminal size whenever it changes.
 const winchScript = `trap 'echo "size=$(stty size)"' WINCH; printf 'ready\n'; while :; do if read a; then printf 'got:%s\n' "$a"; fi; done`
 

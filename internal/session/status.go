@@ -25,6 +25,10 @@ type statusLine struct {
 	plain   bool
 	printed string // plain: the last message printed
 
+	screen io.Writer // Claude Code's output (writer)
+	drew   bool      // Claude Code has printed something
+	left   bool      // the terminal is the shell's again (leave)
+
 	msg     string
 	showAt  time.Time // zero: not active
 	shown   bool      // on the screen now
@@ -33,6 +37,19 @@ type statusLine struct {
 }
 
 const statusShowAfter = time.Second
+
+// resetTerminal undoes whatever Claude Code may have turned on in the terminal
+// (its code lists these modes). Each part does nothing where that is off.
+const resetTerminal = "\x1b[?2026l" + // drawing held back until the frame is whole
+	"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l" + // the mouse
+	"\x1b[?1004l\x1b[?2031l\x1b[?2004l" + // reports of focus and of the colour scheme, bracketed paste
+	"\x1b7\x1b[r\x1b8" + // the scrolling region; that moves the cursor
+	// The alternate screen. Leaving it puts the cursor where it was saved
+	// last, also when the main screen was on: so save it. The keys of kitty's
+	// protocol are set for each screen.
+	"\x1b7\x1b[<u\x1b[?1049l\x1b[<u" +
+	"\x1b[>4m" + // xterm's extended keys
+	"\x1b[?25h\x1b[0m" // the cursor, colours
 
 // begin starts an outage: set's messages appear from after on.
 func (s *statusLine) begin(after time.Duration) {
@@ -115,11 +132,32 @@ func (s *statusLine) end() bool {
 	return s.touched
 }
 
+// leave gives back the terminal when the session is over without Claude Code
+// having put it right: it is gone, or out of reach. What it printed before
+// that and still arrives is dropped.
+func (s *statusLine) leave() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reset()
+}
+
+// reset is leave; s.mu is held.
+func (s *statusLine) reset() {
+	s.stop()
+	if s.plain || s.left {
+		return
+	}
+	s.left = true
+	if s.drew {
+		io.WriteString(s.screen, resetTerminal)
+	}
+}
+
 // final prints a last message on its own line: the session is over.
 func (s *statusLine) final(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.stop()
+	s.reset()
 	if s.plain {
 		io.WriteString(s.out, "rcc: "+msg+"\n")
 		return
@@ -129,18 +167,23 @@ func (s *statusLine) final(msg string) {
 
 // writer returns w (the terminal output) behind the status: the status is
 // erased before anything is printed.
-func (s *statusLine) writer(w io.Writer) io.Writer { return statusWriter{s, w} }
-
-type statusWriter struct {
-	s *statusLine
-	w io.Writer
+func (s *statusLine) writer(w io.Writer) io.Writer {
+	s.screen = w
+	return statusWriter{s}
 }
 
+type statusWriter struct{ s *statusLine }
+
 func (sw statusWriter) Write(p []byte) (int, error) {
-	sw.s.mu.Lock()
-	defer sw.s.mu.Unlock()
-	sw.s.clear()
-	return sw.w.Write(p)
+	s := sw.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.left {
+		return len(p), nil
+	}
+	s.clear()
+	s.drew = true
+	return s.screen.Write(p)
 }
 
 // truncate cuts s to at most n characters (status messages are ASCII and
