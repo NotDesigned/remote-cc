@@ -115,7 +115,7 @@ func keyBehindOutput(t *testing.T, before int) {
 	}()
 	time.Sleep(3 * time.Second)
 	if before != 2<<20 {
-		setRate(2 << 20)
+		setRate(1 << 20)
 		time.Sleep(4 * time.Second)
 	}
 	for range 5 {
