@@ -206,7 +206,7 @@ func (s *rcbStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f(w)
 			return
 		}
-		w.WriteHeader(http.StatusNotFound)
+		answerGone(w)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -220,6 +220,14 @@ func (s *rcbStub) set(q string, f func(w http.ResponseWriter)) {
 
 func answerNode(n Node) func(w http.ResponseWriter) {
 	return func(w http.ResponseWriter) { json.NewEncoder(w).Encode(map[string]Node{"node": n}) }
+}
+
+// answerGone is remote-claude-browser's answer for a node that is no longer
+// granted (REMOTE_CC_NODE_GONE in its remote-cc/routes.ts).
+func answerGone(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	w.Write([]byte(`{"error":"REMOTE_CC_NODE_GONE","message":"这个节点已不再授权给本出口主机"}`))
 }
 
 func answerStatus(code int) func(w http.ResponseWriter) {
@@ -274,6 +282,28 @@ func TestRefreshPerUser(t *testing.T) {
 	}
 	if _, ok := d.runtimes[runtimeKey{"bob", "u2", n.ID}]; ok {
 		t.Error("stopped runtime still registered")
+	}
+}
+
+// The answer of something in front of remote-claude-browser (a proxy, a bot
+// check, a deploy in progress) revokes nothing, whatever its status.
+func TestRefreshIgnoresOtherAnswers(t *testing.T) {
+	d, stub := rcbDaemon(t)
+	n := node("proxy-a", "a.example")
+	rt := mustEnsure(t, d, runtimeKey{"alice", "u1", n.ID}, n)
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusOK, http.StatusBadGateway} {
+		for _, body := range []string{"<html>nginx</html>", `{"error":"NOT_FOUND"}`, ""} {
+			stub.set("proxy-a?u1", func(w http.ResponseWriter) { w.WriteHeader(status); w.Write([]byte(body)) })
+			d.Refresh(context.Background())
+			if stopped(rt) {
+				t.Fatalf("HTTP %d %q stopped the node", status, body)
+			}
+		}
+	}
+	stub.set("proxy-a?u1", answerGone)
+	d.Refresh(context.Background())
+	if !stopped(rt) {
+		t.Error("the node runs on after its revocation")
 	}
 }
 

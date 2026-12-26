@@ -151,7 +151,7 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **命名空间**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间，各有自己的 Mihomo，不同服务器用户即使用同一个节点也不共用连接和 DNS 缓存。命名空间里唯一的默认路由是连到节点的 Mihomo TUN；只有 Mihomo 自己的连接（带路由标记）能用通往外网的 veth，防火墙拒绝其他一切，所以 Mihomo 停止时命名空间没有任何出口，不会退回直连。DNS 由 TUN 接管，经节点解析；IPv6 只允许 Mihomo 自己使用（`internal/egress/netns.go`）。数量上限见 [deploy/README.md](../deploy/README.md#egress-host)。
 - **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、WebFetch、http 类 MCP 服务器和遥测都只能经节点出网。Bash 命令、hooks、stdio MCP 服务器和文件照常在电脑上，用电脑的网络，登录凭据不带过去（见上文[命令通道](#命令通道)）。`--rcb` 会话不转发电脑上的端口（见下文「代替 claude」）：claude 所在的命名空间里只有通往节点的路。
 - **socket**：每个用户容器只挂载自己的 `<数据目录>/egress/users/<用户名>`。socket 先在只有 `rcc-egress` 能写的目录里建好，再移进去，用户放进去的符号链接不会被跟随。每个用户同时只处理有限个请求（`internal/egress/sockets.go` 的 `maxRequests`），多的排队。
-- **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
+- **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确（包括它前面的反向代理自己返回的 403、404 页面）时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
 - 会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、为新节点腾位置时被停止，或出口主机重启。
 
 ## 安全模型

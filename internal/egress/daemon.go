@@ -234,11 +234,15 @@ func nodePath(rt *nodeRuntime) string {
 }
 
 // staleReason says why a node check means rt must stop, or "" to keep it;
-// anything unclear (an error page, a restart) keeps what runs.
+// anything unclear (an error page, a restart) keeps what runs. A 403 or 404
+// alone may come from whatever stands in front of remote-claude-browser.
 func staleReason(status int, body []byte, have Node) string {
 	switch status {
-	case http.StatusNotFound, http.StatusForbidden:
-		return "no longer granted to this host or user"
+	case http.StatusNotFound:
+		var e struct{ Error string }
+		if json.Unmarshal(body, &e) == nil && e.Error == "REMOTE_CC_NODE_GONE" {
+			return "no longer granted to this host or user"
+		}
 	case http.StatusOK:
 		var v struct{ Node Node }
 		if json.Unmarshal(body, &v) != nil || len(v.Node.Proxy) == 0 {
