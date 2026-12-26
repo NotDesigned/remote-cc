@@ -15,7 +15,7 @@ type pace struct {
 	// a full window, or next to nothing, which gives the round trip.
 	mark  uint64
 	since time.Time
-	full  bool
+	timed uint64 // how much a full window was, 0 for the round trip
 
 	asked uint64 // what was sent when an ack was last asked for
 }
@@ -27,6 +27,9 @@ const (
 	// maxUnsent is how much may wait in this process for its turn on the
 	// transport, before Write blocks.
 	maxUnsent = 64 << 10
+	// sshTakes is about what is under way at most, however wide the window:
+	// it is timed as a full one, or a link that has become slow stays unseen.
+	sshTakes = 2 << 20
 )
 
 // sent: data was sent, up to sent in all, of which acked was acknowledged. It
@@ -36,8 +39,8 @@ const (
 func (p *pace) sent(sent, acked uint64, now time.Time) (ask bool) {
 	under := sent - acked
 	switch {
-	case under >= p.window && p.since.IsZero():
-		p.mark, p.since, p.full = sent, now, true
+	case under >= min(p.window, sshTakes) && p.since.IsZero():
+		p.mark, p.since, p.timed = sent, now, under
 	case under < p.window/2 || sent-p.asked < p.window/4:
 		return false
 	}
@@ -51,7 +54,7 @@ func (p *pace) ping(sent, acked uint64, now time.Time) (ask bool) {
 	if sent-acked > maxChunk || !p.since.IsZero() {
 		return false
 	}
-	p.mark, p.since, p.full = sent, now, false
+	p.mark, p.since, p.timed = sent, now, 0
 	return true
 }
 
@@ -62,11 +65,14 @@ func (p *pace) acked(acked uint64, now time.Time, most int) {
 	}
 	took := max(now.Sub(p.since), time.Millisecond)
 	p.since = time.Time{}
-	if !p.full || p.rtt == 0 || took < p.rtt {
+	if p.timed == 0 || p.rtt == 0 || took < p.rtt {
 		p.rtt = took
 	}
-	if p.full {
-		ratio := min(float64(p.rtt+maxQueue)/float64(took), 2)
-		p.window = min(max(uint64(float64(p.window)*ratio), minWindow), uint64(most))
+	if p.timed == 0 {
+		return
+	}
+	// Less than the window says how much is too much, and not how much more would do.
+	if ratio := min(float64(p.rtt+maxQueue)/float64(took), 2); ratio < 1 || p.timed >= p.window {
+		p.window = min(max(uint64(float64(p.timed)*ratio), minWindow), uint64(most))
 	}
 }

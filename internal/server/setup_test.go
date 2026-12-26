@@ -29,7 +29,7 @@ case "$script" in
   [ -z "$(param PUBLIC_HOST)" ] || param PUBLIC_HOST > "$SRV/host" ;;
 *"add_user_keys \"\$NAME\""*) param NAME > "$SRV/user" ;;
 esac
-echo port=2222
+echo "port=$(cat "$SRV/port" 2>/dev/null || echo 2222)"
 echo bind=127.0.0.1
 echo "host=$(cat "$SRV/host" 2>/dev/null)"
 echo gwkey=$KEY
@@ -92,6 +92,13 @@ func TestSetupIsRemembered(t *testing.T) {
 	printed(t, func() error { return Setup(server(), "", "", nil) })
 	if again, err := sshconf.Lookup("cc-cc"); err != nil || again != host {
 		t.Errorf("setup again turned %+v into %+v (%v)", host, again, err)
+	}
+	// Another server on the same machine, by its port: alice is the first one's.
+	if err := os.WriteFile(filepath.Join(srv, "port"), []byte("2223"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := printed(t, func() error { return Setup(server(), "", "", nil) }); !strings.Contains(out, "you are user owner") {
+		t.Errorf("the user of another server was taken: %s", out)
 	}
 	if hosts, _ := os.ReadFile(filepath.Join(home, ".ssh/remote-cc/config")); strings.Count(string(hosts), " begin\n") != 1 {
 		t.Errorf("more than one HOST: %s", hosts)

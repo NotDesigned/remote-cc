@@ -361,6 +361,14 @@ func TestPurgeAfterRemove(t *testing.T) {
 	if _, err := h.run("server/update.sh", "", updateParams()...); err == nil {
 		t.Error("a removed server was updated")
 	}
+	// A server set up since then over the kept data has it now.
+	mounts := filepath.Join(h.fake, "mounts", strings.ReplaceAll(h.data+"/gateway/ssh", "/", "_"))
+	h.container("two-gateway", map[string]string{"wd": h.dir + "2"})
+	h.write(mounts, "two-gateway\n")
+	if _, err := h.run("server/remove.sh", "", "PURGE=1"); err == nil || !exists(alice) || !strings.Contains(h.stderr, "two-gateway") {
+		t.Errorf("another server's data: purged %v, %v %q", !exists(alice), err, h.stderr)
+	}
+	os.Remove(mounts)
 	h.write(filepath.Join(h.fake, "compose-fails"), "") // there is nothing for compose to do
 	if _, err := h.run("server/remove.sh", "", "PURGE=1"); err != nil || exists(h.data) || exists(h.dir) {
 		t.Errorf("purging a removed server: %v, data left %v, install dir left %v", err, exists(h.data), exists(h.dir))

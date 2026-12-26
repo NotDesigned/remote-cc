@@ -159,6 +159,15 @@ stage_user() {
   printf '%s\n' "$2" | replace_file "$DIR/users/$1/compose.yml"
 }
 
+# data_owner: the gateway of another server whose data is $DATA, if there is
+# one; it fails when Docker does not tell.
+data_owner() {
+  do_names=$(docker ps -a --filter "volume=$DATA/gateway/ssh" --format '{{.Names}}') || return 1
+  for do_c in $do_names; do
+    [ "$(compose_dir "$do_c")" = "$DIR" ] || { echo "$do_c"; return 0; }
+  done
+}
+
 # renew_user NAME: recreate the staged rcc-NAME, unless sessions run in it (and
 # FORCE is not 1): then it stays pending. Adds NAME to updated, pending or
 # failed.

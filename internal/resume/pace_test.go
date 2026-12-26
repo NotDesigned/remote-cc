@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -12,13 +13,14 @@ import (
 // perSec bytes a second and delivers them after delay.
 type slowLink struct {
 	net.Conn
-	perSec int
+	perSec atomic.Int64
 	delay  time.Duration
 	taken  chan []byte // 32 KiB each at most
 }
 
 func newSlowLink(c net.Conn, perSec int, delay time.Duration) *slowLink {
-	l := &slowLink{Conn: c, perSec: perSec, delay: delay, taken: make(chan []byte, 64)}
+	l := &slowLink{Conn: c, delay: delay, taken: make(chan []byte, 64)}
+	l.perSec.Store(int64(perSec))
 	type sent struct {
 		p  []byte
 		at time.Time
@@ -30,7 +32,7 @@ func newSlowLink(c net.Conn, perSec int, delay time.Duration) *slowLink {
 			if now := time.Now(); free.Before(now) {
 				free = now
 			}
-			free = free.Add(time.Duration(len(p)) * time.Second / time.Duration(perSec))
+			free = free.Add(time.Duration(len(p)) * time.Second / time.Duration(l.perSec.Load()))
 			time.Sleep(time.Until(free))
 			under <- sent{p, free.Add(delay)}
 		}
@@ -54,7 +56,7 @@ func (l *slowLink) Write(p []byte) (int, error) {
 }
 
 // overSlowLink connects two Conns by it.
-func overSlowLink(t *testing.T, perSec int, delay time.Duration) (a, b *Conn) {
+func overSlowLink(t *testing.T, perSec int, delay time.Duration) (a, b *Conn, setRate func(perSec int64)) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -71,20 +73,27 @@ func overSlowLink(t *testing.T, perSec int, delay time.Duration) (a, b *Conn) {
 	a, b = New(Options{}), New(Options{})
 	t.Cleanup(func() { a.Close(); b.Close() })
 	errs := make(chan error, 2)
-	go func() { _, err := a.Attach(newSlowLink(x, perSec, delay)); errs <- err }()
-	go func() { _, err := b.Attach(newSlowLink(y, perSec, delay)); errs <- err }()
+	there, back := newSlowLink(x, perSec, delay), newSlowLink(y, perSec, delay)
+	go func() { _, err := a.Attach(there); errs <- err }()
+	go func() { _, err := b.Attach(back); errs <- err }()
 	for range 2 {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}
 	}
-	return a, b
+	return a, b, there.perSec.Store
 }
 
 // A key typed while a command prints more than the link carries does not wait
-// behind all that is buffered.
+// behind all that is buffered, also not once a fast link has become slow.
 func TestKeyBehindOutput(t *testing.T) {
-	a, b := overSlowLink(t, 2<<20, 10*time.Millisecond)
+	t.Run("slow", func(t *testing.T) { keyBehindOutput(t, 2<<20) })
+	t.Run("slow since a while", func(t *testing.T) { keyBehindOutput(t, 60<<20) })
+}
+
+func keyBehindOutput(t *testing.T, before int) {
+	t.Parallel()
+	a, b, setRate := overSlowLink(t, before, 10*time.Millisecond)
 	go func() {
 		for out := make([]byte, 64<<10); ; {
 			if _, err := a.Write(out); err != nil {
@@ -105,6 +114,10 @@ func TestKeyBehindOutput(t *testing.T) {
 		}
 	}()
 	time.Sleep(3 * time.Second)
+	if before != 2<<20 {
+		setRate(2 << 20)
+		time.Sleep(4 * time.Second)
+	}
 	for range 5 {
 		start := time.Now()
 		a.Write([]byte("k"))
@@ -116,7 +129,7 @@ func TestKeyBehindOutput(t *testing.T) {
 
 // A long round trip is no queue: the link is still used.
 func TestLongLinkIsUsed(t *testing.T) {
-	a, b := overSlowLink(t, 8<<20, 150*time.Millisecond)
+	a, b, _ := overSlowLink(t, 8<<20, 150*time.Millisecond)
 	const size = 16 << 20
 	start := time.Now()
 	go a.Write(make([]byte, size))

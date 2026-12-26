@@ -38,6 +38,8 @@ ENV
 for n in $(user_names); do
   mkdir -p "$DATA/egress/users/$n"
 done
+# If this ends here, the worker carries on with what was written.
+start_worker
 # compose --pull missing never fetches a newer :latest; pull it here.
 latest=$(pull_image "$eimage")
 if [ "$old" != "$(cat "$e/token" "$e/compose.yml" "$e/.env")" ] ||

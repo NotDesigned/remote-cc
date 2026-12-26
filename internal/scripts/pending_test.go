@@ -134,6 +134,21 @@ func TestUpdateCutOff(t *testing.T) {
 	}
 }
 
+// The egress host's new token is written, and the image is still being pulled:
+// the worker that would go on from there runs already.
+func TestEgressWorkerBeforePull(t *testing.T) {
+	h := newFakeHost(t, "alice")
+	egressHost(t, h, "sha:e1")
+	docker, seen := filepath.Join(h.bin, "docker"), filepath.Join(h.fake, "worker-at-pull")
+	h.write(docker, strings.Replace(h.read(docker), "pull) ", "pull) cp \"$FAKE/worker.log\" '"+seen+"' 2>/dev/null; ", 1))
+	if _, err := h.run("server/egress.sh", "rcch_new\n", withWorker(h, egressParams())...); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(seen) {
+		t.Error("no worker was started before the pull")
+	}
+}
+
 // The worker of rcc 0.9.2 takes no lock and recreates whatever is marked: it is
 // stopped before the update marks the first user.
 func TestUpdateStopsTheWorkerFirst(t *testing.T) {

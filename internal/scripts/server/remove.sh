@@ -8,6 +8,10 @@
 lock_server
 if [ -f "$DIR/.env" ] && [ ! -f "$DIR/compose.yml" ]; then touch "$DIR/multi-user"; fi
 load_server
+if [ "$PURGE" = 1 ]; then
+  other=$(data_owner)
+  [ -z "$other" ] || { echo "rcc: $DATA is the data of another server now (its gateway: $other); nothing was removed" >&2; exit 3; }
+fi
 cd "$DIR" || exit 3
 echo "port=$PORT"
 echo "host=$PUBLIC_HOST"

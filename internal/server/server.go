@@ -149,10 +149,11 @@ func Setup(c Config, user, alias string, keyFiles []string) error {
 	if alias == "" {
 		alias = sshconf.DefaultAlias(host)
 	}
+	port, _ := strconv.Atoi(f["port"])
 	if user == "" {
 		user = "owner"
 		// Set up from here before: the logins and the history are that user's.
-		if s, err := sshconf.Lookup(alias); err == nil && s.Host == host {
+		if s, err := sshconf.Lookup(alias); err == nil && s.Host == host && s.Port == port {
 			user = s.User
 		}
 	}
@@ -164,7 +165,6 @@ func Setup(c Config, user, alias string, keyFiles []string) error {
 	if err != nil {
 		return fmt.Errorf("setup failed while creating user %s: %w", user, err)
 	}
-	port, _ := strconv.Atoi(f["port"])
 	s := sshconf.Server{Alias: alias, Host: host, Port: port, User: user}
 	if loopback(f["bind"]) || !reachable(host, port) {
 		s.Jump = c.Dest
