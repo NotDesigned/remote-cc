@@ -62,7 +62,7 @@ remote-cc server user remove --purge root@<服务器> <用户名>  # 连数据�
 - 对方收到邀请码后执行 `remote-cc device join <邀请码>`，一条命令完成密钥、ssh 配置和主机指纹。之后他可以自己给其他电脑发邀请码，见 [docs/usage.md](../docs/usage.md#设备)。
 - 已经有对方的公钥时，`server user add --key <公钥文件>` 直接授权，不发邀请码。
 - 对已有的用户执行 `server user add` 会顺带更新他的容器；有会话在进行时像 `server update` 一样推迟。
-- 移除时数据默认保留，之后用同一个名字 `server user add` 会接着用这份数据。
+- 移除时数据默认保留，之后用同一个名字 `server user add` 会接着用这份数据；要删除它，再执行一次带 `--purge` 的命令。
 
 ## 更新
 
@@ -92,7 +92,7 @@ remote-cc server remove root@<服务器>          # 删除网关、所有容器�
 remote-cc server remove --purge root@<服务器>  # 连数据一起删除
 ```
 
-只删除 remote-cc 创建的内容：目录里还有别的文件时，目录和这些文件保留。出口主机的令牌一起删除；记得在 RCB 里断开这台出口主机。你的电脑上指向这台服务器的 `HOST`（`~/.ssh/remote-cc/config` 里的条目）和它们在 `known_hosts` 里的主机指纹也一并删除。
+保留数据时，`<安装目录>` 里还留着 `.env`，其中记着数据目录的位置：之后可以用 `--purge` 删除数据，也可以重新执行 `server setup` 接着用。只删除 remote-cc 创建的内容：目录里还有别的文件时，目录和这些文件保留。出口主机的令牌一起删除；记得在 RCB 里断开这台出口主机。你的电脑上指向这台服务器的 `HOST`（`~/.ssh/remote-cc/config` 里的条目）和它们在 `known_hosts` 里的主机指纹也一并删除。
 
 ## 迁移
 

@@ -1,10 +1,11 @@
 # shellcheck shell=sh
-# Revokes a user's access and removes their container (data kept unless PURGE=1).
+# Revokes a user's access and removes their container (data kept unless
+# PURGE=1, also for a user removed before).
 : "${DIR:?}" "${NAME:?}" "${PURGE:?}" "${FORCE:?}"
 lock_server
 load_server
 valid_name "$NAME" || { echo "rcc: invalid user name $NAME" >&2; exit 2; }
-user_names | grep -qx "$NAME" || [ -d "$DIR/users/$NAME" ] || { echo "rcc: no user $NAME" >&2; exit 3; }
+user_names | grep -qx "$NAME" || [ -d "$DIR/users/$NAME" ] || [ -d "$DATA/users/$NAME" ] || { echo "rcc: no user $NAME" >&2; exit 3; }
 owned_by "rcc-$NAME" "$DIR/users/$NAME"
 active=$(active_sessions "rcc-$NAME")
 if [ "$active" -gt 0 ] && [ "$FORCE" != 1 ]; then

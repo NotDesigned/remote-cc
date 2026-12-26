@@ -328,6 +328,48 @@ func TestRemoveKeepsOtherFiles(t *testing.T) {
 	}
 }
 
+// What a removal kept can be deleted later, and a deletion that was cut short
+// can be run again.
+func TestPurgeAfterRemove(t *testing.T) {
+	h := newFakeHost(t, "alice", "bob")
+	egressHost(t, h, "sha:e1")
+	login := filepath.Join(h.data, "users/bob/root/login")
+	h.write(login, "x")
+	remove := func(purge string) error {
+		_, err := h.run("server/user-remove.sh", "", "NAME=bob", "FORCE=0", "PURGE="+purge)
+		return err
+	}
+	if err := remove("0"); err != nil || !exists(login) {
+		t.Fatalf("%v, data kept %v", err, exists(login))
+	}
+	os.RemoveAll(filepath.Join(h.fake, "c/rcc-bob"))
+	if err := remove("1"); err != nil || exists(filepath.Join(h.data, "users/bob")) {
+		t.Errorf("purging a removed user: %v", err)
+	}
+	if err := remove("1"); err == nil {
+		t.Error("removed a user who was never there")
+	}
+
+	alice := filepath.Join(h.data, "users/alice/root/login")
+	h.write(alice, "x")
+	if _, err := h.run("server/remove.sh", "", "PURGE=0"); err != nil || !exists(alice) {
+		t.Fatalf("%v, data kept %v", err, exists(alice))
+	}
+	if exists(filepath.Join(h.dir, "egress/token")) {
+		t.Error("the egress host's token was kept")
+	}
+	if _, err := h.run("server/update.sh", "", updateParams()...); err == nil {
+		t.Error("a removed server was updated")
+	}
+	h.write(filepath.Join(h.fake, "compose-fails"), "") // there is nothing for compose to do
+	if _, err := h.run("server/remove.sh", "", "PURGE=1"); err != nil || exists(h.data) || exists(h.dir) {
+		t.Errorf("purging a removed server: %v, data left %v, install dir left %v", err, exists(h.data), exists(h.dir))
+	}
+	if _, err := h.run("server/remove.sh", "", "PURGE=1"); err == nil {
+		t.Error("removed a server that was never there")
+	}
+}
+
 func initParams(more ...string) []string {
 	return append([]string{"DATA=", "PORT=", "BIND=", "IMAGE=srv:1", "GW=", "NET=", "COMPOSE_B64=" + b64("gw compose\n")}, more...)
 }
