@@ -276,7 +276,28 @@ func Run(cfg Config) (int, error) {
 	return code, err
 }
 
+// needsExit refuses a session (command "") or an account command without
+// --rcb where the deployer requires an exit (server require-exit): Claude Code
+// would wait for a network that is not there.
+func (s *session) needsExit(command string) error {
+	if s.cfg.RCB != nil || s.facts["exit_required"] != "1" {
+		return nil
+	}
+	link := ""
+	if _, err := rcb.Load(); err != nil {
+		link = fmt.Sprintf("       %s rcb login URL  (first: links this computer)\n", remote.Prog)
+	}
+	return fmt.Errorf("this server requires an exit: Claude Code runs there only as one of your\n"+
+		"     browser profiles in remote-claude-browser. Choose one:\n%[1]s"+
+		"       %[2]s rcb profiles  (lists them)\n"+
+		"       %[2]s %[3]s--rcb PROFILE %[4]s\n"+
+		"       %[2]s rcb use PROFILE %[4]s  (for this directory, from now on)", link, remote.Prog, command, s.cfg.Dest)
+}
+
 func (s *session) check() error {
+	if err := s.needsExit(""); err != nil {
+		return err
+	}
 	f := s.facts
 	var problems []string
 	if f["os"] != "Linux" {
@@ -422,6 +443,9 @@ func (s *session) start() (int, error) {
 			}
 			s.log.Printf("container being replaced; waiting for the new one")
 			if err := s.reprobe(giveUp); err != nil {
+				return 1, err
+			}
+			if err := s.needsExit(""); err != nil { // the update was that
 				return 1, err
 			}
 			if _, err := s.ensureShim(); err != nil {
