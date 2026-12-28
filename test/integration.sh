@@ -246,6 +246,8 @@ remote-cc server require-version "$ADMIN" 0.13.0
 if out=$(ssh -o BatchMode=yes "$alias" 'RCC_SOCK=x claude -p hi' 2>&1); then fail "it started Claude Code"; fi
 case "$out" in *"needs remote-cc 0.13.0 or newer"*) ;; *) fail "no word about the version: $out" ;; esac
 ssh -o BatchMode=yes "$alias" claude --version | grep -q "(Claude Code)" || fail "claude --version outside a session"
+# The container is a new one.
+sudo docker cp /tmp/fake-claude rcc-owner:/usr/local/bin/fake-claude
 tty_run "cd '$proj' && remote-cc --claude /usr/local/bin/fake-claude $alias"
 remote-cc server require-version "$ADMIN" off
 
