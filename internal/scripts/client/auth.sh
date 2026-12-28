@@ -6,9 +6,11 @@ account_prep
 account_env
 # rcbLogin drives the terminal through a pipe (TTY_COLS is set). Over a shared
 # connection ssh then turns every setting of the pty off, and each line of the
-# output would begin where the last one ended.
-if [ -n "${TTY_COLS:-}" ]; then stty sane iutf8 2>/dev/null || true; fi
-if [ "${TTY_COLS:-0}" -gt 0 ] 2>/dev/null; then stty cols "$TTY_COLS" rows "$TTY_ROWS" 2>/dev/null || true; fi
+# output would begin where the last one ended. And the pty gets its real size.
+if [ -n "${TTY_COLS:-}" ]; then
+  stty sane iutf8 2>/dev/null || true
+  [ "$TTY_COLS" = 0 ] || stty cols "$TTY_COLS" rows "${TTY_ROWS:-24}" 2>/dev/null || true
+fi
 if [ -n "${RCB_NODE:-}" ]; then
   : "${SHIM:?}"
   d=$(mktemp -d "${TMPDIR:-/tmp}/rcc-auth.XXXXXX")
