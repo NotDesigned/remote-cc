@@ -94,6 +94,7 @@ remote-cc server require-version root@<服务器> off     # 不限制（默认�
 
 - 对整台服务器生效。更旧的 remote-cc 启动会话时，Claude Code 的位置显示 `this server needs remote-cc … or newer … run: remote-cc update`。只拦新会话：正在进行的会话和断线重连不受影响，`update`、`doctor`、`account …`、`device …` 和管理命令也照常可用。
 - 不能高于服务器自己的版本（先执行 `server update`），也不能低于 0.13.0：更早的 remote-cc 不报告版本，一律当作太旧。开发版（不是 `X.Y.Z`）总是放行。
+- 容器还在等待换上带有这项检查的镜像时（`server user list` 显示 `pending`），要到重建之后才检查；命令会列出这些用户。
 - 当前的要求显示在 `server user list` 下面。它只用来提醒没有更新的电脑，不是安全边界：用户是自己容器里的 root，可以绕过。
 
 ## 移除
@@ -195,7 +196,8 @@ remote-cc server user require-exit root@<服务器> <用户名> off  # 只有这
 - 限制在网络上：这个用户的容器没有通往外网的路，只剩出口主机的节点，所以任何版本的 remote-cc 和在容器里手动运行的 `claude` 都绕不过去。不带 `--rcb` 启动会话或登录时，remote-cc 直接说明要用 `--rcb`。原理和限制见 [docs/architecture.md](../docs/architecture.md#egress)。
 - 容器里要用外网的都是 Claude Code 自己的事（登录、插件、http 类 MCP 服务器、WebFetch），带 `--rcb` 时都经节点。设备、文件、命令和更新不受影响。
 - 出口主机没有在运行时拒绝打开，否则所有人都没有网络；宿主机的内核要支持 macvlan（常见的发行版都有），不支持时同样拒绝，什么都不改。Docker 早于 23.0.11、25.0.5 或 26.0 时，容器虽然没有网络，仍能经 Docker 查询外部域名（CVE-2024-29018），请先升级 Docker。
-- 改变设置要重建容器，和更新一样不断开会话：正在进行的会话结束之前，EXIT REQUIRED 列显示 `yes, not yet`，这些会话照原样出网，新会话已经必须带 `--rcb`（0.12 及更早的 remote-cc 在容器重建之后才受限制）。要立即生效，执行 `server user rebuild --force`。
+- 改变设置要重建容器，和更新一样不断开会话：正在进行的会话结束之前，EXIT REQUIRED 列显示 `yes, not yet`，这些会话照原样出网，新会话已经必须带 `--rcb`（0.12 及更早的 remote-cc 在容器重建之后才受限制）。要立即生效，执行 `server user rebuild --force`。宿主机重启后，等着重建的容器要等下一条管理命令才继续：执行 `server user list`，直到没有人显示 `not yet`。
+- 没有用户需要时，网关自动离开那个没有外网的网络，网络也一起删除，不影响任何会话。
 - `server remove` 和 `server user remove` 会一起删除这些设置。
 
 ## 排查

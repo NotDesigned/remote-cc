@@ -234,11 +234,19 @@ remote-cc server user list "$ADMIN" | grep -Eq '^owner .* yes$' || fail "server 
 expect_fail online
 if out=$(cd "$proj" && remote-cc --claude /usr/local/bin/fake-claude "$alias" 2>&1); then fail "a session without --rcb started"; fi
 case "$out" in *"requires an exit"*) ;; *) fail "no word about the exit: $out" ;; esac
+sudo touch /opt/remote-cc/update-pending   # the next update makes the gateway again
+remote-cc server update --image "$IMAGE" "$ADMIN"
+[ "$(sudo docker inspect -f '{{.HostConfig.NetworkMode}}' remote-cc-gateway)" = remote-cc ] || fail "the exit-only network is the gateway's main one"
+[ "$(ssh -o BatchMode=yes "$alias" hostname)" = rcc-owner ] || fail "rcc-owner is unreachable through the new gateway"
 remote-cc server user require-exit "$ADMIN" owner off
 online || fail "the user's own setting did not give the network back"
 remote-cc server require-exit "$ADMIN" off
 remote-cc server user require-exit "$ADMIN" owner default
 sudo docker rm -f remote-cc-egress >/dev/null
+expect_fail sudo docker network inspect remote-cc-exit-only >/dev/null 2>&1
+sudo docker restart remote-cc-gateway >/dev/null
+for _ in $(seq 30); do online && break; sleep 1; done
+online || fail "the gateway does not start without the exit-only network"
 
 step "server require-version: a remote-cc that does not say its version is too old"
 expect_fail remote-cc server require-version "$ADMIN" 0.12.0
