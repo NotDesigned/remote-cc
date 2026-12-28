@@ -99,6 +99,11 @@ func Account(cfg Config, action string, args []string) (int, error) {
 	if (action == "token" || action == "token-clear") && s.acct == "" {
 		return 1, errors.New("a stored token needs an account of its own: drop --account default, or name one with --account NAME")
 	}
+	if action == "login" || action == "setup-token" {
+		if err := s.needsExit("account " + action + " "); err != nil {
+			return 1, err
+		}
+	}
 	base := remote.Vars("ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "CLAUDE", s.facts["claude"])
 	// With --rcb, claude commands run through the profile's node (rcbRun);
 	// the others only touch the account's files.

@@ -32,6 +32,7 @@ for n in $users; do
   # Users run the server's image (a new one with --image).
   env_set "users/$n/.env" RCC_IMAGE "$image"
 done
+keep_exit_net || true   # somebody may have removed it, or left it behind
 # The egress host (server egress), if installed, keeps its token, URL and .env.
 ename=""
 if [ -f egress/.env ]; then
@@ -60,7 +61,8 @@ gw_changed=0
 { [ ! -f update-pending ] && running "$GW" && [ "$(docker inspect -f '{{.Image}}' "$GW" 2>/dev/null)" = "$latest" ] && [ "$gw_new" = "$(cat compose.yml)" ]; } || gw_changed=1
 changed=""
 for n in $users; do
-  user_current "$n" "$user_new" "$latest" || changed="$changed $n"
+  # One that could not be started above is made again.
+  { running "rcc-$n" && user_current "$n" "$user_new" "$latest"; } || changed="$changed $n"
 done
 egress_changed=0
 if [ -n "$ename" ]; then
@@ -106,6 +108,7 @@ if [ "$egress_changed" = 1 ]; then
     egress_status=$?
   fi
 fi
+keep_exit_net || true   # its last user may have left it now
 # Images still used by a pending container are kept.
 docker image prune -f --filter "label=org.opencontainers.image.source=https://github.com/NotDesigned/remote-cc" >/dev/null 2>&1 || true
 echo "after=$(claude_version "$GW")"

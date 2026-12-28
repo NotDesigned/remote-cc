@@ -144,7 +144,7 @@ recreate_user() {
   mark_pending "users/$1"
   ru_p=$(compose_project "rcc-$1")
   if [ -n "$ru_p" ] && [ "$ru_p" != "rcc-$1" ]; then docker rm -f "rcc-$1" >/dev/null; fi   # rcc <= 0.4.0 project name
-  if (cd "$DIR/users/$1" && docker compose up -d --force-recreate --quiet-pull >&2); then
+  if { ! must_exit "$1" || exit_net; } && (cd "$DIR/users/$1" && docker compose up -d --force-recreate --quiet-pull >&2); then
     rm -f "$DIR/users/$1/update-pending"
   else
     in_container "rcc-$1" rm -f /run/rcc-updating 2>/dev/null || true
@@ -153,10 +153,32 @@ recreate_user() {
 }
 
 # stage_user NAME COMPOSE: rcc-NAME is to be recreated from the compose file
-# COMPOSE.
+# COMPOSE, as the settings (below) say.
 stage_user() {
   mark_pending "users/$1"
   printf '%s\n' "$2" | replace_file "$DIR/users/$1/compose.yml"
+  su_env=""; su_net=""
+  if must_exit "$1"; then
+    su_env="
+      RCC_EXIT_REQUIRED: '1'"   # for client/probe.sh
+    su_net="
+networks:
+  remote-cc:
+    name: $NET-exit-only"
+  fi
+  su_v=$(required_version)
+  [ -z "$su_v" ] || su_env="$su_env
+      RCC_REQUIRE_VERSION: '$su_v'"   # for deploy/rcc-claude
+  if [ -n "$su_env" ]; then
+    replace_file "$DIR/users/$1/compose.override.yml" <<YML
+$own_mark
+services:
+  remote-cc:
+    environment:$su_env$su_net
+YML
+  elif own_override "$DIR/users/$1"; then
+    rm -f "$DIR/users/$1/compose.override.yml"
+  fi
 }
 
 # data_owner: the gateway of another server whose data is $DATA, if there is
@@ -176,6 +198,9 @@ renew_user() {
     if recreate_user "$1"; then updated="$updated $1"; else failed="$failed rcc-$1"; fi
   else
     in_container "rcc-$1" touch /run/rcc-update-pending 2>/dev/null || true   # tells their sessions
+    if must_exit "$1"; then rn_do='touch'; else rn_do='rm'; fi
+    in_container "rcc-$1" "$rn_do" -f /run/rcc-exit-required 2>/dev/null || true   # and those to come
+    required_version | in_container -i "rcc-$1" sh -c 'cat > /run/rcc-require-version' 2>/dev/null || true
     pending="$pending $1($rn_n)"
   fi
 }
@@ -186,7 +211,138 @@ updated=""; pending=""; failed=""
 user_current() {
   [ ! -f "$DIR/users/$1/update-pending" ] && [ "$(docker inspect -f '{{.Image}}' "rcc-$1" 2>/dev/null)" = "$3" ] &&
     [ "$2" = "$(cat "$DIR/users/$1/compose.yml" 2>/dev/null)" ] && [ "$(compose_project "rcc-$1")" = "rcc-$1" ] &&
-    [ "$(egress_src "rcc-$1")" = "$DATA/egress/users/$1" ]
+    [ "$(egress_src "rcc-$1")" = "$DATA/egress/users/$1" ] && as_set "$1"
+}
+
+# The deployer's settings are files with one word: require-exit (on or off;
+# also a user's own, in users/NAME/) and require-version (the oldest remote-cc
+# that starts sessions). They reach a container in a compose.override.yml, which
+# docker compose adds to the compose.yml beside it: rcc <= 0.12 writes only that
+# one, so its server update leaves them in force.
+
+own_mark='# remote-cc: from server require-exit and require-version'   # their first line
+
+# own_override DIR: whether DIR has such a file (and not one of the deployer's).
+own_override() { [ "$(head -1 "$1/compose.override.yml" 2>/dev/null)" = "$own_mark" ]; }
+
+# overrides_free: fail if the deployer has files of that name.
+overrides_free() {
+  for of_d in "$DIR" "$DIR"/users/*; do
+    [ ! -f "$of_d/compose.override.yml" ] || own_override "$of_d" ||
+      { echo "rcc: $of_d/compose.override.yml is not remote-cc's, and this setting needs a file of that name; nothing was changed" >&2; return 1; }
+  done
+}
+
+# required_version: the oldest remote-cc that may start sessions ("": any).
+required_version() { cat "$DIR/require-version" 2>/dev/null || true; }
+
+# older A B: whether release A is older than B (both X.Y.Z).
+older() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0)
+    exit 1
+  }'
+}
+
+# as_set NAME: whether rcc-NAME was made with the settings as they are.
+as_set() {
+  on_user_net "$1" &&
+    [ "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "rcc-$1" 2>/dev/null | sed -n 's/^RCC_REQUIRE_VERSION=//p')" = "$(required_version)" ]
+}
+
+# apply_settings COMPOSE NAME...: recreate the containers of these users that
+# are not as set, or leave them pending; print updated=, pending= and failed=.
+apply_settings() {
+  as_compose=$1; shift
+  as_users=""
+  for as_n in "$@"; do
+    [ -d "$DIR/users/$as_n" ] || continue
+    # One that is pending already is told what it is to become.
+    if [ ! -f "$DIR/users/$as_n/update-pending" ] && as_set "$as_n"; then continue; fi
+    stage_user "$as_n" "$as_compose"
+    as_users="$as_users $as_n"
+  done
+  start_worker
+  for as_n in $as_users; do renew_user "$as_n"; done
+  keep_exit_net || true   # else the next server update does it
+  echo "updated=$updated"
+  echo "pending=$pending"
+  echo "failed=$failed"
+}
+
+# Users who must go out through an exit have their container on the network
+# $NET-exit-only instead of $NET. Only the gateway and the other such containers
+# are on it, and nothing leads out of it: what is left to a session is the
+# egress host's namespace, which it enters through the user's socket. It is a
+# macvlan without a parent device, not a bridge: on a bridge, an internal one
+# too, a container's root can reach whatever listens on this host (its IPv6
+# link-local address is always there).
+
+# must_exit NAME: whether this user must: their own setting, else the server's.
+must_exit() {
+  me_f="$DIR/users/$1/require-exit"
+  [ -f "$me_f" ] || me_f="$DIR/require-exit"
+  [ "$(cat "$me_f" 2>/dev/null)" = on ]
+}
+
+# net_mode CONTAINER: its main network ("" if there is no such container).
+net_mode() { docker inspect -f '{{.HostConfig.NetworkMode}}' "$1" 2>/dev/null || true; }
+
+# on_user_net NAME: whether rcc-NAME was made for the network it belongs on.
+on_user_net() {
+  case "$(net_mode "rcc-$1")" in
+    "$NET-exit-only") must_exit "$1" ;;
+    *) ! must_exit "$1" ;;
+  esac
+}
+
+# exit_net_exists, make_exit_net: the network itself.
+exit_net_exists() { docker network inspect "$NET-exit-only" >/dev/null 2>&1; }
+make_exit_net() { exit_net_exists || docker network create -d macvlan --internal "$NET-exit-only" >/dev/null; }
+
+# gateway_on_exit_net: whether the gateway is on it.
+gateway_on_exit_net() {
+  docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' "$GW" 2>/dev/null | grep -qxF "$NET-exit-only"
+}
+
+# exit_net: make sure that there is an exit-only network with the gateway on
+# it, also the next gateway.
+exit_net() {
+  make_exit_net || return 1
+  if [ -n "$(net_mode "$GW")" ] && ! gateway_on_exit_net; then
+    docker network connect "$NET-exit-only" "$GW" || return 1
+  fi
+  # priority: never the gateway's main network (its NetworkMode).
+  replace_file "$DIR/compose.override.yml" <<YML
+$own_mark
+services:
+  gateway:
+    networks:
+      exit-only:
+        priority: -1
+networks:
+  exit-only:
+    name: $NET-exit-only
+    external: true
+YML
+}
+
+# keep_exit_net: exit_net while a user needs it: one who must exit, or whose
+# container is still there. Else take the gateway off the network, which cuts
+# nobody off, and remove it: a gateway that names a network that is gone does
+# not start again.
+keep_exit_net() {
+  own_override "$DIR" || exit_net_exists || return 0
+  for kn_n in $(user_names); do
+    if must_exit "$kn_n" || ! on_user_net "$kn_n"; then exit_net; return; fi
+  done
+  if own_override "$DIR"; then rm -f "$DIR/compose.override.yml"; fi
+  exit_net_exists || return 0
+  if gateway_on_exit_net && { [ "$(net_mode "$GW")" = "$NET-exit-only" ] || ! docker network disconnect "$NET-exit-only" "$GW"; }; then
+    recreate_gateway || return 1
+  fi
+  docker network rm "$NET-exit-only" >/dev/null
 }
 
 # recreate_gateway: replace the gateway with a container from its compose file.
@@ -194,7 +350,8 @@ user_current() {
 # sessions passing through it reconnect to the new one by themselves.
 recreate_gateway() {
   mark_pending .
-  (cd "$DIR" && docker compose up -d --force-recreate >&2) && rm -f "$DIR/update-pending"
+  { ! own_override "$DIR" || make_exit_net; } &&
+    (cd "$DIR" && docker compose up -d --force-recreate >&2) && rm -f "$DIR/update-pending"
 }
 
 # recreate_egress: replace the egress host with a container from its compose

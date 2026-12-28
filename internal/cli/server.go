@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"remote-cc/internal/remote"
 	"remote-cc/internal/server"
 	"remote-cc/internal/sshconf"
+	"remote-cc/internal/update"
 )
 
 // serverConfig is the server a command names: the ssh target (its first
@@ -67,6 +70,22 @@ var (
 		}
 		return server.Egress(c, in.s("--rcb"))
 	})
+	runRequireExit = admin(func(in *invocation, c server.Config) error {
+		return requireExit(c, "", in.pos[1], "on", "off")
+	})
+	runRequireVersion = admin(func(in *invocation, c server.Config) error {
+		v := in.pos[1]
+		if v == "off" {
+			return server.RequireVersion(c, "")
+		}
+		if !update.Release(v) {
+			return badUsage{fmt.Errorf("%q is not a version like %s, nor off", v, firstVersionTold)}
+		}
+		if update.Newer(firstVersionTold, v) {
+			return badUsage{fmt.Errorf("remote-cc before %s does not say its version to the server: that is the lowest to ask for", firstVersionTold)}
+		}
+		return server.RequireVersion(c, strings.TrimPrefix(v, "v"))
+	})
 	runServerMigrate = admin(func(in *invocation, c server.Config) error {
 		if in.s("--user") == "" {
 			return badUsage{errors.New("server migrate needs --user NAME (the name the current owner gets)")}
@@ -117,7 +136,22 @@ var (
 	runUserRebuild = admin(func(in *invocation, c server.Config) error {
 		return server.UserRebuild(c, in.pos[1], in.b("--force"))
 	})
+	runUserRequireExit = admin(func(in *invocation, c server.Config) error {
+		return requireExit(c, in.pos[1], in.pos[2], "on", "off", "default")
+	})
 	runUserRemove = admin(func(in *invocation, c server.Config) error {
 		return server.UserRemove(c, in.pos[1], in.b("--purge"), in.b("--force"))
 	})
 )
+
+// firstVersionTold is the first release that says its version when it starts a
+// session (RCC_CLIENT_VERSION, client/launch.sh).
+const firstVersionTold = "0.13.0"
+
+// requireExit is server.RequireExit with a value that is one of values.
+func requireExit(c server.Config, name, value string, values ...string) error {
+	if !slices.Contains(values, value) {
+		return badUsage{fmt.Errorf("%q is not one of: %s", value, strings.Join(values, ", "))}
+	}
+	return server.RequireExit(c, name, value)
+}

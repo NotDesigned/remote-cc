@@ -81,6 +81,9 @@ func Newer(tag, current string) bool {
 	return false
 }
 
+// Release reports whether v is a release's version, X.Y.Z or vX.Y.Z.
+func Release(v string) bool { _, ok := parse(v); return ok }
+
 func parse(v string) ([3]int, bool) {
 	var out [3]int
 	v = strings.TrimPrefix(v, "v")

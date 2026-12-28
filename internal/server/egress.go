@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -63,6 +64,67 @@ func Egress(c Config, rcbURL string) error {
 	}
 	if b := strings.TrimSpace(f["busy"]); b != "" {
 		fmt.Printf("attached once their sessions end (pending): %s\n", b)
+	}
+	return nil
+}
+
+// RequireExit sets whether sessions must go out through an exit (--rcb), for
+// the whole server or for the user name alone: value is on or off, or for a
+// user "default", the server's setting. It is the containers' network that
+// enforces it (lib/docker.sh); one with sessions changes over when they end.
+func RequireExit(c Config, name, value string) error {
+	open, who := c.open, "every user of "+c.Dest+" (a user's own setting comes first)"
+	if name != "" {
+		open, who = func() (*remote.Conn, error) { return c.openUser(name) }, "user "+name
+	}
+	conn, err := open()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "VALUE", value,
+		"COMPOSE_B64", remote.Base64(deploy.ComposeUser))+c.workerParam(), scripts.Host("server/require-exit.sh"))
+	if err != nil {
+		return fmt.Errorf("setting require-exit failed: %w", err)
+	}
+	fmt.Printf("%s: %s\n", who, map[string]string{
+		"on":      "sessions need an exit (--rcb)",
+		"off":     "sessions may use the server's own network",
+		"default": "the server's setting applies",
+	}[value])
+	return printApplied(os.Stdout, f)
+}
+
+// RequireVersion sets the oldest remote-cc (X.Y.Z; "" for any) that may start
+// sessions on the server; deploy/rcc-claude turns the others away.
+func RequireVersion(c Config, version string) error {
+	conn, err := c.open()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "VERSION", version,
+		"COMPOSE_B64", remote.Base64(deploy.ComposeUser))+c.workerParam(), scripts.Host("server/require-version.sh"))
+	if err != nil {
+		return fmt.Errorf("setting require-version failed: %w", err)
+	}
+	if version == "" {
+		fmt.Printf("%s: any remote-cc may start sessions\n", c.Dest)
+	} else {
+		fmt.Printf("%s: only remote-cc %s or newer may start sessions\n", c.Dest, version)
+	}
+	return printApplied(os.Stdout, f)
+}
+
+// printApplied reports whose container has a new setting (apply_settings in
+// lib/docker.sh), who waits for it, and, as the error, whose failed.
+func printApplied(w io.Writer, f map[string]string) error {
+	printUpdate(w, f)
+	if l := strings.TrimSpace(f["later"]); l != "" {
+		fmt.Fprintf(w, "not checked yet: %s; the container cannot do it until it is replaced\n", l)
+	}
+	if x := strings.TrimSpace(f["failed"]); x != "" {
+		return fmt.Errorf("the setting is saved, but replacing %s failed (see above); it is retried in the background and by the next server update", x)
 	}
 	return nil
 }

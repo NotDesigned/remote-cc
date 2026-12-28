@@ -38,7 +38,7 @@ while :; do
     fi
   fi
   # Done once nothing is pending any more (busy ones and failures are).
-  any_pending || exit 0
+  any_pending || { keep_exit_net; exit 0; }
   exec 7>&-
   if [ "$retry" = 1 ]; then sleep 60; else sleep 5; fi
 done

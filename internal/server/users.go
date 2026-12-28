@@ -167,26 +167,47 @@ func UserList(c Config) error {
 // printUsers prints user-list.sh's output as a table.
 func printUsers(w io.Writer, out, target string) {
 	var rows [][]string
-	pending, egress := false, false
+	pending, egress, own, notYet, exit, version := false, false, false, false, "", ""
 	for _, l := range strings.Split(out, "\n") {
 		if l == "egress=pending" {
 			egress = true
 		}
+		if v, ok := strings.CutPrefix(l, "exit="); ok {
+			exit = v
+		}
+		if v, ok := strings.CutPrefix(l, "version="); ok {
+			version = v
+		}
 		if v, ok := strings.CutPrefix(l, "user="); ok {
 			f := strings.Split(v, "|")
-			for len(f) < 6 {
+			for len(f) < 7 {
 				f = append(f, "")
 			}
 			pending = pending || f[5] == "pending"
+			own = own || strings.Contains(f[6], "(own)")
+			notYet = notYet || strings.Contains(f[6], "not yet")
 			rows = append(rows, f)
 		}
 	}
-	table.Print(w, []string{"USER", "CONTAINER", "KEYS", "ACTIVE SESSIONS", "DATA", "UPDATE"}, rows)
+	table.Print(w, []string{"USER", "CONTAINER", "KEYS", "ACTIVE SESSIONS", "DATA", "UPDATE", "EXIT REQUIRED"}, rows)
 	if len(rows) == 0 {
 		fmt.Fprintf(w, "no users yet: %s server user add %s <name>\n", remote.Prog, target)
 	}
 	if pending {
 		fmt.Fprintln(w, "pending: the container gets the server update once its sessions end")
+	}
+	if own {
+		fmt.Fprintln(w, "(own): set with server user require-exit; the server's setting is "+exit)
+	}
+	if notYet {
+		fmt.Fprintln(w, "not yet: the container keeps the network it has until it is replaced, once its sessions end (or by server update)")
+	}
+	if version != "" {
+		fmt.Fprintf(w, "only remote-cc %s or newer may start sessions (server require-version)", version)
+		if pending {
+			fmt.Fprint(w, "; a pending container may check it only once it is replaced")
+		}
+		fmt.Fprintln(w)
 	}
 	if egress {
 		fmt.Fprintln(w, "egress host: an update waits for the --rcb sessions to end")

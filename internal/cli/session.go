@@ -23,7 +23,7 @@ func runSession(in *invocation) int {
 	if err != nil {
 		return runErr(in, err)
 	}
-	c.ClaudeArgs, c.Dir = in.after, "."
+	c.ClaudeArgs, c.Dir, c.Version = in.after, ".", in.version
 	if len(pos) == 2 {
 		c.Dir = pos[1]
 	}

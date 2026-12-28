@@ -82,6 +82,7 @@ func commandTable() []*command {
 		profile = def{"PROFILE", "a number from rcb profiles, or an ID, name or email, or any part that only one has"}
 		server  = def{"SERVER", "the Docker host, over ssh as root or a sudo user (e.g. root@myserver)"}
 		user    = def{"NAME", "the user"}
+		require = def{"on", "sessions need --rcb: without it they have no network (needs server egress)"}
 
 		account    = option{name: "--account", arg: "NAME", help: "the Claude account (default: this computer's own; \"default\": the container's)"}
 		rcb        = option{name: "--rcb", arg: "PROFILE", help: "run as this browser profile: its Claude account, through its proxy node"}
@@ -188,6 +189,12 @@ func commandTable() []*command {
 		{name: "server egress", args: "--rcb URL SERVER", group: gServer, ssh: true, summary: "install the egress host for --rcb sessions",
 			help: []def{server}, opts: []option{{name: "--rcb", arg: "URL", help: "your remote-claude-browser; one of its administrators approves"}, installDir, image, publicHost, instance},
 			env: []def{{"RCC_EGRESS_TOKEN=TOKEN", "use this host token instead of asking for approval"}}, nargs: [2]int{1, 1}, run: runServerEgress},
+		{name: "server require-exit", args: "SERVER on|off", group: gServer, ssh: true, summary: "make every session use an exit (--rcb), or not",
+			help: []def{server, require, {"off", "sessions without --rcb use the server's own network (the default)"}},
+			opts: []option{installDir}, nargs: [2]int{2, 2}, run: runRequireExit},
+		{name: "server require-version", args: "SERVER VERSION|off", group: gServer, ssh: true, summary: "set the oldest remote-cc that may start sessions",
+			help: []def{server, {"VERSION", "like " + firstVersionTold + ", the lowest possible: older ones do not say their version"}, {"off", "any (the default)"}},
+			opts: []option{installDir}, nargs: [2]int{2, 2}, run: runRequireVersion},
 		{name: "server user add", args: "SERVER NAME", group: gServer, ssh: true, summary: "add a user, and print an invite unless --key is given",
 			help: []def{server, user}, opts: []option{key, userAlias, installDir, publicHost}, nargs: [2]int{2, 2}, run: runUserAdd},
 		{name: "server user invite", args: "SERVER NAME", group: gServer, ssh: true, summary: "print a new invite for a user",
@@ -199,6 +206,9 @@ func commandTable() []*command {
 			help: []def{server, user}, opts: []option{userAlias, installDir, publicHost}, nargs: [2]int{2, 2}, run: runUserConfig},
 		{name: "server user rebuild", args: "SERVER NAME", group: gServer, ssh: true, summary: "recreate a user's container (data and logins are kept)",
 			help: []def{server, user}, opts: []option{force, installDir}, nargs: [2]int{2, 2}, run: runUserRebuild},
+		{name: "server user require-exit", args: "SERVER NAME on|off|default", group: gServer, ssh: true, summary: "the same for one user, whatever the server's setting",
+			help: []def{server, user, require, {"off", "sessions without --rcb use the server's own network"}, {"default", "what server require-exit says"}},
+			opts: []option{installDir}, nargs: [2]int{3, 3}, run: runUserRequireExit},
 		{name: "server user remove", args: "SERVER NAME", group: gServer, ssh: true, summary: "remove a user",
 			help: []def{server, user}, opts: []option{{name: "--purge", help: "and their data"}, force, installDir}, nargs: [2]int{2, 2}, run: runUserRemove},
 
@@ -252,7 +262,7 @@ func Main(args []string, version string) int {
 	case "rcc-shim", "git", "rg": // a development build uploaded as the shim (bin/git, rg/rg too)
 		return shimcmd.Main(args)
 	case "claude": // claude install's link or copy
-		return asClaude(args[1:])
+		return asClaude(args[1:], version)
 	}
 	remote.Prog = prog
 	args = args[1:]

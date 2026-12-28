@@ -52,7 +52,7 @@ remote-cc server setup --install-docker ubuntu@<服务器>  # 全新的机器，
 ```sh
 remote-cc server user add root@<服务器> <用户名>             # 建容器，输出一条一次性邀请码，私下发给对方
 remote-cc server user invite root@<服务器> <用户名>          # 再生成一条邀请码（默认 7 天有效，--ttl 可改，1 小时到 30 天）
-remote-cc server user list root@<服务器>                     # 每个服务器用户的容器状态、设备数、活跃会话、数据大小
+remote-cc server user list root@<服务器>                     # 每个服务器用户的容器状态、设备数、活跃会话、数据大小、等待中的更新、是否必须经出口
 remote-cc server user config root@<服务器> <用户名>          # 打印手写 ssh 配置所需的内容
 remote-cc server user rebuild root@<服务器> <用户名>         # 重建这个用户的容器（数据、登录、密钥都保留），也完成等待中的更新；有会话时加 --force
 remote-cc server user remove root@<服务器> <用户名>          # 立即撤销访问，数据保留
@@ -84,6 +84,18 @@ remote-cc server list --forget root@<服务器>  # 从列表里删掉已经不�
 - `server update` 会启动停止的容器，检查并修正每个容器到出口主机的挂载，部署了出口主机时也一起更新它（见下文「出口主机」）。
 - 你的电脑在 `~/.ssh/remote-cc/servers.json` 里记住 `server setup`、`server init`、`server migrate`、`server update` 操作过的服务器（ssh 目标、命令行上的 ssh 参数、安装目录），`server remove` 时删除。
 - 镜像里的 Claude Code 版本固定，自动更新已关闭。升级 Claude Code 就执行 `server update`。
+
+### 要求电脑上的 remote-cc 更新
+
+```sh
+remote-cc server require-version root@<服务器> 0.13.0  # 只有 0.13.0 或更新的 remote-cc 能启动会话
+remote-cc server require-version root@<服务器> off     # 不限制（默认）
+```
+
+- 对整台服务器生效。更旧的 remote-cc 启动会话时，Claude Code 的位置显示 `this server needs remote-cc … or newer … run: remote-cc update`。只拦新会话：正在进行的会话和断线重连不受影响，`update`、`doctor`、`account …`、`device …` 和管理命令也照常可用。
+- 不能高于服务器自己的版本（先执行 `server update`），也不能低于 0.13.0：更早的 remote-cc 不报告版本，一律当作太旧。开发版（不是 `X.Y.Z`）总是放行。
+- 容器还在等待换上带有这项检查的镜像时（`server user list` 显示 `pending`），要到重建之后才检查；命令会列出这些用户。
+- 当前的要求显示在 `server user list` 下面。它只用来提醒没有更新的电脑，不是安全边界：用户是自己容器里的 root，可以绕过。
 
 ## 移除
 
@@ -120,6 +132,9 @@ remote-cc server migrate --user owner root@<服务器>
 | 路径 | 内容 |
 | --- | --- |
 | `compose.yml`、`.env` | 网关的 compose 文件和设置 |
+| `require-exit`，也在 `users/<用户名>/` 里 | 是否必须经出口（见「出口主机」）；没有这个文件就是没有设置 |
+| `require-version` | 能启动会话的最低 remote-cc 版本（见「更新」）；没有这个文件就是不限制 |
+| `compose.override.yml`，也在 `users/<用户名>/` 里 | 由上面两种设置生成；没有设置时没有这个文件 |
 | `.lock` | 让同一时间只有一个管理命令在改这台服务器 |
 | `multi-user` | 多用户部署的标记；单容器部署没有它，要先迁移（见「迁移」） |
 | `users/<用户名>/` | 这个用户容器的 compose 文件和 `.env` |
@@ -145,7 +160,7 @@ remote-cc server migrate --user owner root@<服务器>
 
 ## 备份
 
-要备份的是 `<数据目录>`：全部服务器用户的公钥、Claude 账号、历史档案和主机密钥都在里面。`<安装目录>` 里的 compose 文件和 `.env` 由 remote-cc 生成，出口主机的令牌可以重新批准；镜像随时可以重新拉取。
+要备份的是 `<数据目录>`：全部服务器用户的公钥、Claude 账号、历史档案和主机密钥都在里面。`<安装目录>` 里的 compose 文件和 `.env` 由 remote-cc 生成，出口主机的令牌可以重新批准，`require-exit` 和 `require-version` 要重新设置；镜像随时可以重新拉取。
 
 恢复时按「换服务器」的做法：先把 `<数据目录>` 放回原位置，再用你原来的服务器用户名执行 `server setup --user <用户名>`，然后对其他服务器用户各执行一次 `server user add`，它们会接着用原来的数据和公钥（顺带输出的邀请码不用发出去）。
 
@@ -166,6 +181,24 @@ remote-cc server egress --rcb https://browser.example.com root@<服务器>  # �
 - **更新**：`server update` 同时更新出口主机，保留它的令牌、RCB 地址和节点上限，只有镜像或 compose 文件变化时才重建，并输出 `egress host updated`。重建会让所有 `--rcb` 会话断网，所以推迟到它们结束（见上文「更新」）。
 - **节点上限**：每个（服务器用户, RCB 用户, 节点）一个网络命名空间。整台主机最多 64 个，每个服务器用户最多 8 个（`deploy/compose.egress.yml`，`internal/egress/daemon.go`）。超出时停止最久没有会话在用的那个：服务器用户超出时在他自己的里面选，都有会话在用时也停止最久的一个；整台主机超出时在所有用户的里面选，都有会话在用时拒绝新的。要调整，在 `<安装目录>/egress/.env` 里加 `RCC_EGRESS_MAX_NODES=…` 和 `RCC_EGRESS_MAX_NODES_PER_USER=…`，再在该目录执行 `docker compose up -d`（会断开正在用节点的会话）；之后的 `server egress`、`server update` 都会保留这两行。
 - **信任**：出口主机，也就是这台服务器的部署者，能拿到在这里运行过会话的 RCB 用户的节点配置和凭据；`rcb-*` Claude 账号的凭据也保存在服务器用户的容器里。只在使用者信任的服务器上部署出口主机。
+
+### 必须经出口
+
+默认情况下，不带 `--rcb` 的会话用服务器自己的地址出网。部署者可以要求所有会话都经出口：
+
+```sh
+remote-cc server require-exit root@<服务器> on                 # 每个会话都必须带 --rcb；off 取消
+remote-cc server user require-exit root@<服务器> <用户名> off  # 只有这个用户不必；on 只要求这个用户，default 去掉他自己的设置
+```
+
+用户自己的设置优先，没有时用整台服务器的设置（默认 `off`）；`server user list` 的 EXIT REQUIRED 列显示结果。
+
+- 限制在网络上：这个用户的容器没有通往外网的路，只剩出口主机的节点，所以任何版本的 remote-cc 和在容器里手动运行的 `claude` 都绕不过去。不带 `--rcb` 启动会话或登录时，remote-cc 直接说明要用 `--rcb`。原理和限制见 [docs/architecture.md](../docs/architecture.md#egress)。
+- 容器里要用外网的都是 Claude Code 自己的事（登录、插件、http 类 MCP 服务器、WebFetch），带 `--rcb` 时都经节点。设备、文件、命令和更新不受影响。
+- 出口主机没有在运行时拒绝打开，否则所有人都没有网络；宿主机的内核要支持 macvlan（常见的发行版都有），不支持时同样拒绝，什么都不改。Docker 早于 23.0.11、25.0.5 或 26.0 时，容器虽然没有网络，仍能经 Docker 查询外部域名（CVE-2024-29018），请先升级 Docker。
+- 改变设置要重建容器，和更新一样不断开会话：正在进行的会话结束之前，EXIT REQUIRED 列显示 `yes, not yet`，这些会话照原样出网，新会话已经必须带 `--rcb`（0.12 及更早的 remote-cc 在容器重建之后才受限制）。要立即生效，执行 `server user rebuild --force`。宿主机重启后，等着重建的容器要等下一条管理命令才继续：执行 `server user list`，直到没有人显示 `not yet`。
+- 没有用户需要时，网关自动离开那个没有外网的网络，网络也一起删除，不影响任何会话。
+- `server remove` 和 `server user remove` 会一起删除这些设置。
 
 ## 排查
 

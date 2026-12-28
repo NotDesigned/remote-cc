@@ -20,6 +20,11 @@ done
 # A server update waits for this container's sessions to end (see
 # lib/docker.sh, "Deferred updates").
 [ -f /run/rcc-update-pending ] && echo "update_pending=1"
+# The deployer wants every session to use an exit (server require-exit): this
+# container has no other way out, or will have none once it is replaced.
+if [ -f /run/rcc-exit-required ] || tr '\0' '\n' 2>/dev/null < /proc/1/environ | grep -qx 'RCC_EXIT_REQUIRED=1'; then
+  echo "exit_required=1"
+fi
 c=$(command -v claude 2>/dev/null)
 [ -n "$c" ] || c=$("${SHELL:-sh}" -lc 'command -v claude' </dev/null 2>/dev/null | tail -n1)
 [ -n "$c" ] || c=$("${SHELL:-sh}" -ic 'command -v claude' </dev/null 2>/dev/null | tail -n1)

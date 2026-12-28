@@ -222,6 +222,43 @@ step "server update"
 remote-cc server update --image "$IMAGE" "$ADMIN"
 [ "$(ssh -o BatchMode=yes "$alias" hostname)" = rcc-owner ] || fail "after update"
 
+step "server require-exit: no way out of the container but the egress host's"
+expect_fail remote-cc server require-exit "$ADMIN" on
+# Stands in for the egress host: only sessions with --rcb would need a real one.
+sudo docker run -d --name remote-cc-egress --entrypoint sleep "$IMAGE" infinity >/dev/null
+online() { ssh -o BatchMode=yes "$alias" 'exec 3<>/dev/tcp/github.com/443' 2>/dev/null; }
+online || fail "rcc-owner has no network to begin with"
+remote-cc server require-exit "$ADMIN" on
+remote-cc server user list "$ADMIN" | grep -Eq '^owner .* yes$' || fail "server user list does not show the exit"
+[ "$(ssh -o BatchMode=yes "$alias" hostname)" = rcc-owner ] || fail "rcc-owner is unreachable on the exit-only network"
+expect_fail online
+if out=$(cd "$proj" && remote-cc --claude /usr/local/bin/fake-claude "$alias" 2>&1); then fail "a session without --rcb started"; fi
+case "$out" in *"requires an exit"*) ;; *) fail "no word about the exit: $out" ;; esac
+sudo touch /opt/remote-cc/update-pending   # the next update makes the gateway again
+remote-cc server update --image "$IMAGE" "$ADMIN"
+[ "$(sudo docker inspect -f '{{.HostConfig.NetworkMode}}' remote-cc-gateway)" = remote-cc ] || fail "the exit-only network is the gateway's main one"
+[ "$(ssh -o BatchMode=yes "$alias" hostname)" = rcc-owner ] || fail "rcc-owner is unreachable through the new gateway"
+remote-cc server user require-exit "$ADMIN" owner off
+online || fail "the user's own setting did not give the network back"
+remote-cc server require-exit "$ADMIN" off
+remote-cc server user require-exit "$ADMIN" owner default
+sudo docker rm -f remote-cc-egress >/dev/null
+expect_fail sudo docker network inspect remote-cc-exit-only >/dev/null 2>&1
+sudo docker restart remote-cc-gateway >/dev/null
+for _ in $(seq 30); do online && break; sleep 1; done
+online || fail "the gateway does not start without the exit-only network"
+
+step "server require-version: a remote-cc that does not say its version is too old"
+expect_fail remote-cc server require-version "$ADMIN" 0.12.0
+remote-cc server require-version "$ADMIN" 0.13.0
+if out=$(ssh -o BatchMode=yes "$alias" 'RCC_SOCK=x claude -p hi' 2>&1); then fail "it started Claude Code"; fi
+case "$out" in *"needs remote-cc 0.13.0 or newer"*) ;; *) fail "no word about the version: $out" ;; esac
+ssh -o BatchMode=yes "$alias" claude --version | grep -q "(Claude Code)" || fail "claude --version outside a session"
+# The container is a new one.
+sudo docker cp /tmp/fake-claude rcc-owner:/usr/local/bin/fake-claude
+tty_run "cd '$proj' && remote-cc --claude /usr/local/bin/fake-claude $alias"
+remote-cc server require-version "$ADMIN" off
+
 step "server update during a session: gateway now, the user's container once the session ends"
 printf 'FROM %s\nRUN echo v2 > /etc/rcc-image-mark\n' "$IMAGE" | sudo docker build -q -t rcc-test:v2 - >/dev/null
 cat > /tmp/fake-long <<'EOF'

@@ -34,10 +34,13 @@ func TestPrintUpdatePending(t *testing.T) {
 
 func TestPrintUsersPending(t *testing.T) {
 	var b strings.Builder
-	printUsers(&b, "user=alice|running|2|1|10M|pending\nuser=bob|running|1|0|5M|-\negress=pending\n", "host")
+	printUsers(&b, "user=alice|running|2|1|10M|pending|no\nuser=bob|running|1|0|5M|-|no\negress=pending\nexit=off\n", "host")
 	out := b.String()
-	if !strings.Contains(out, "UPDATE") || !strings.Contains(out, "pending\n") {
+	if !strings.Contains(out, "UPDATE") || !strings.Contains(out, "pending  no\n") {
 		t.Errorf("no UPDATE column: %s", out)
+	}
+	if strings.Contains(out, "own") || strings.Contains(out, "not yet") {
+		t.Errorf("notes on exits nobody set: %s", out)
 	}
 	if !strings.Contains(out, "gets the server update once its sessions end") || !strings.Contains(out, "egress host: an update waits") {
 		t.Errorf("no pending notes: %s", out)
@@ -45,8 +48,36 @@ func TestPrintUsersPending(t *testing.T) {
 	// An older server prints five fields.
 	b.Reset()
 	printUsers(&b, "user=alice|running|2|1|10M\n", "host")
-	if strings.Contains(b.String(), "pending") || !strings.HasSuffix(b.String(), "10M   -\n") {
+	if strings.Contains(b.String(), "pending") || !strings.HasSuffix(b.String(), "10M   -       -\n") {
 		t.Errorf("older server: %q", b.String())
+	}
+}
+
+func TestPrintApplied(t *testing.T) {
+	var b strings.Builder
+	if err := printApplied(&b, map[string]string{"updated": "carol", "pending": "alice(2)", "failed": "", "later": "alice"}); err != nil {
+		t.Error(err)
+	}
+	for _, want := range []string{"updated: carol\n", "pending: alice has 2 active", "not checked yet: alice; "} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in:\n%s", want, b.String())
+		}
+	}
+	b.Reset()
+	err := printApplied(&b, map[string]string{"updated": "carol", "pending": "alice(1)", "failed": "rcc-bob rcc-dave"})
+	if err == nil || !strings.Contains(err.Error(), "rcc-bob rcc-dave") || !strings.Contains(b.String(), "updated: carol\npending: alice has 1") {
+		t.Errorf("%v\n%s", err, b.String())
+	}
+}
+
+func TestPrintUsersExit(t *testing.T) {
+	var b strings.Builder
+	printUsers(&b, "user=alice|running|2|1|10M|pending|yes, not yet\nuser=bob|running|1|0|5M|-|no (own)\nexit=on\nversion=0.13.0\n", "host")
+	for _, want := range []string{"EXIT REQUIRED\n", "pending  yes, not yet\n", "no (own)\n", "the server's setting is on\n", "not yet: the container keeps the network it has",
+		"only remote-cc 0.13.0 or newer may start sessions (server require-version); a pending container"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in:\n%s", want, b.String())
+		}
 	}
 }
 

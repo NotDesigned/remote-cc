@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"remote-cc/internal/rcb"
+	"remote-cc/internal/remote"
 	"remote-cc/internal/shimcmd"
 )
 
@@ -123,14 +124,14 @@ func checkClean(t *testing.T, home string) {
 func TestSessionEndToEnd(t *testing.T) {
 	cfg, home := fakeServer(t, `
 read -r line; echo "stdin: $line"
-echo "config: ${CLAUDE_CONFIG_DIR#"$HOME"}"
+echo "config: ${CLAUDE_CONFIG_DIR#"$HOME"}, remote-cc $RCC_CLIENT_VERSION"
 echo "last argument: $(for a; do :; done; echo "$a")"
 "$CLAUDE_CODE_SHELL_PREFIX" 'echo "bash: $PWD"; echo to-stderr >&2; exit 4'; echo "code $?"
 exit 3`)
-	cfg.ClaudeArgs = []string{"-p", "it's me"}
+	cfg.ClaudeArgs, cfg.Version = []string{"-p", "it's me"}, "v1.2.3"
 	out, errOut, code := runCaptured(t, cfg, "hello\n")
 	dir, _ := filepath.EvalSymlinks(cfg.Dir)
-	want := "stdin: hello\nconfig: /.local/share/rcc/accounts/work\nlast argument: it's me\nbash: " + dir + "\ncode 4\n"
+	want := "stdin: hello\nconfig: /.local/share/rcc/accounts/work, remote-cc 1.2.3\nlast argument: it's me\nbash: " + dir + "\ncode 4\n"
 	if out != want || code != 3 || errOut != "to-stderr\n" {
 		t.Errorf("code %d\nstdout: %s\nwant: %s\nstderr: %s", code, out, want, errOut)
 	}
@@ -348,6 +349,46 @@ echo "$* as ${CLAUDE_CONFIG_DIR##*/}"`)
 	var doc strings.Builder
 	if code, err := Doctor(cfg, &doc); code != 0 || err != nil || !strings.Contains(doc.String(), "none.sh is a path on the server") {
 		t.Errorf("doctor: %d %v\n%s", code, err, doc.String())
+	}
+}
+
+// Where the deployer requires an exit, nothing that needs the network starts
+// without --rcb, and rcc says what to do instead; the rest works as before.
+func TestExitRequired(t *testing.T) {
+	cfg, home := fakeServer(t, `echo "claude ran: $*"`)
+	// The probe's fact, after another one.
+	os.WriteFile(filepath.Join(filepath.Dir(home), "bin", "hostname"), []byte("#!/bin/sh\necho cc; echo exit_required=1\n"), 0o755)
+	account := func(action string) func() (int, error) {
+		return func() (int, error) { return Account(cfg, action, nil) }
+	}
+	for name, c := range map[string]struct {
+		run     func() (int, error)
+		command string
+	}{
+		"session":     {func() (int, error) { return Run(cfg) }, "--rcb PROFILE test"},
+		"login":       {account("login"), "account login --rcb PROFILE test"},
+		"setup-token": {account("setup-token"), "account setup-token --rcb PROFILE test"},
+	} {
+		out, _, code, err := captured(t, "", c.run)
+		if err == nil || code != 1 || out != "" {
+			t.Errorf("%s: code %d, stdout %q, err %v", name, code, out, err)
+			continue
+		}
+		for _, want := range []string{"requires an exit", "\n       " + remote.Prog + " " + c.command + "\n", " rcb login URL ", " rcb use PROFILE test "} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: no %q in: %v", name, want, err)
+			}
+		}
+	}
+	if out, _, code, err := captured(t, "", account("status")); err != nil || code != 0 || out != "claude ran: auth status\n" {
+		t.Errorf("status: code %d, %q, %v", code, out, err)
+	}
+	var doc strings.Builder
+	if code, err := Doctor(cfg, &doc); err != nil || code != 0 || !strings.Contains(doc.String(), "warning: this server requires an exit") {
+		t.Errorf("doctor: %d %v\n%s", code, err, doc.String())
+	}
+	if err := (&session{cfg: Config{RCB: &rcb.Profile{ID: "p"}}, facts: map[string]string{"exit_required": "1"}}).needsExit(""); err != nil {
+		t.Errorf("with --rcb: %v", err)
 	}
 }
 

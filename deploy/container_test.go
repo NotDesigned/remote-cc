@@ -405,6 +405,57 @@ func TestOnlyDevicesInvite(t *testing.T) {
 	}
 }
 
+// rcc-claude turns away the sessions of a remote-cc that is too old or, up to
+// 0.12, says no version, and nothing else.
+func TestClaudeChecksVersion(t *testing.T) {
+	c := newContainer(t)
+	c.write("bin/claude", "#!/bin/sh\necho \"ran: $*\"\n")
+	script, err := os.ReadFile("rcc-claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := strings.ReplaceAll(c.inside(string(script)), "/proc/1/environ", c.dir+"/environ")
+	run := func(env []string, args ...string) string {
+		cmd := exec.Command("sh", append([]string{"-c", gate, "claude"}, args...)...)
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, env...)
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	session := func(version string) []string { return []string{"RCC_SOCK=unix:/x", "RCC_CLIENT_VERSION=" + version} }
+	const ran = "ran: -p a  b\n"
+	c.write("environ", "PATH=/bin\x00")
+	if out := run(session(""), "-p", "a  b"); out != ran {
+		t.Errorf("no version required: %q", out)
+	}
+	c.write("environ", "PATH=/bin\x00RCC_REQUIRE_VERSION=0.13.2\x00")
+	for version, says := range map[string]string{"": "an older one", "0.13.1": "0.13.1", "0.9.10": "0.9.10",
+		"0.13.2": "", "0.13.10": "", "1.0.0": "", "dev": "", "0.12.0-3-gabcdef0": ""} {
+		out := run(session(version), "-p", "a  b")
+		if says == "" && out != ran || says != "" && !strings.Contains(out, "needs remote-cc 0.13.2 or newer, and this computer has "+says+"; run: remote-cc update") {
+			t.Errorf("version %q: %q", version, out)
+		}
+	}
+	if out := run(session(""), "auth", "status"); out != "ran: auth status\n" {
+		t.Errorf("the account check of a session with --rcb: %q", out)
+	}
+	if out := run(nil, "--version"); out != "ran: --version\n" {
+		t.Errorf("not in a session: %q", out)
+	}
+	os.Remove(filepath.Join(c.dir, "environ"))
+	if out := run(session(""), "-p", "a  b"); out != ran {
+		t.Errorf("without /proc/1/environ: %q", out)
+	}
+	// While the container waits to be replaced, /run has the newer word.
+	c.write("run/rcc-require-version", "0.13.1\n")
+	if out := run(session("0.13.1"), "-p", "a  b"); out != ran {
+		t.Errorf("lowered: %q", out)
+	}
+	c.write("run/rcc-require-version", "")
+	if out := run(session(""), "-p", "a  b"); out != ran {
+		t.Errorf("taken back: %q", out)
+	}
+}
+
 // The rule for user names is written in four languages; every program that
 // makes a path or a config line of a name must apply the same one.
 // (internal/scripts tests lib/docker.sh's valid_name against sshconf.)

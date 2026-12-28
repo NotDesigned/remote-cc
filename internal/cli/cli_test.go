@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"remote-cc/internal/client"
+	"remote-cc/internal/remote"
 )
 
 func find(t *testing.T, args ...string) *command {
@@ -235,6 +236,17 @@ func TestServerPaths(t *testing.T) {
 	for o, v := range map[string]string{"--data": "rcc", "--install-dir": "~/rcc", "--public-host": "https://cc.example.com"} {
 		if _, err := serverConfig(in(o, v)); err == nil || !strings.Contains(err.Error(), o) {
 			t.Errorf("%s %s: %v", o, v, err)
+		}
+	}
+}
+
+// What is no version, or one that no remote-cc could prove, never gets to the
+// server (which is not there: getting that far is another error).
+func TestRequireVersionValue(t *testing.T) {
+	for v, want := range map[string]int{"": 2, "on": 2, "0.13": 2, "0.13.0-rc1": 2, "0.12.0": 2, "v0.13.0": 1, "1.0.0": 1, "off": 1} {
+		in := &invocation{cmd: commands[0], target: remote.Target{SSH: "/nonexistent/ssh"}, pos: []string{"root@h", v}}
+		if code := runRequireVersion(in); code != want {
+			t.Errorf("%q: exit %d, want %d", v, code, want)
 		}
 	}
 }

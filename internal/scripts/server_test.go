@@ -19,7 +19,11 @@ import (
 // $FAKE/compose-fails exists, compose fails with status 7 in every directory
 // whose path contains that file's text; $FAKE/compose-hook is run in each
 // "compose". $FAKE/mounts/<path, / as _> names the containers that mount
-// <path>. $FAKE/c/<container>/evil is run
+// <path>. $FAKE/net/<network> is there once "network create" ran; of a
+// container, <container>/netmode is the network its files named when compose
+// made it, and env what compose.override.yml sets; of the gateway, networks are
+// those beside net, and release its image's. One with lost-network does not
+// start: containers know their networks by id, not by name. $FAKE/c/<container>/evil is run
 // instead of any sh the scripts start in that container: its user is root there.
 const fakeDocker = `#!/bin/sh
 st="$FAKE/c"
@@ -29,6 +33,36 @@ compose)
   echo "$(pwd) $*" >> "$FAKE/compose.log"
   if [ -f "$FAKE/compose-hook" ]; then . "$FAKE/compose-hook"; fi
   if [ -f "$FAKE/compose-fails" ] && pwd | grep -qF -- "$(cat "$FAKE/compose-fails")"; then exit 7; fi
+  if [ "$2" = down ]; then
+    case "$(pwd)" in */users/*) rm -rf "$st/rcc-$(basename "$(pwd)")" ;; */egress) ;; *) rm -rf "$st/gw" ;; esac
+    exit 0
+  fi
+  case "$(pwd)" in */users/*) c=$st/rcc-$(basename "$(pwd)") ;; */egress) c=$st/none ;; *) c=$st/gw ;; esac
+  rm -f "$c/lost-network"
+  net=$(sed -n 's/^ *name: //p' compose.override.yml 2>/dev/null)
+  if [ -n "$net" ] && [ ! -f "$FAKE/net/$net" ]; then echo "fake: network $net declared as external, but could not be found" >&2; exit 1; fi
+  case "$(pwd)" in
+  */users/*) mkdir -p "$c"; echo true > "$c/running"; echo "${net:-$(sed -n 's/^RCC_NETWORK=//p' .env)}" > "$c/netmode"
+    sed -n "s/^ *\(RCC_[A-Z_]*\): '\(.*\)'\$/\1=\2/p" compose.override.yml > "$c/env" 2>/dev/null ;;
+  */egress) ;;
+  *) [ ! -d "$st/gw" ] || { echo "${net:-net}" > "$st/gw/networks"; echo net > "$st/gw/netmode"; echo true > "$st/gw/running"; } ;;
+  esac
+  exit 0 ;;
+network)
+  for net; do :; done
+  case "$2" in
+  inspect) [ -f "$FAKE/net/$net" ] || exit 1 ;;
+  create) if [ -f "$FAKE/no-macvlan" ]; then echo "fake: no such driver" >&2; exit 1; fi
+    mkdir -p "$FAKE/net"; echo "$*" > "$FAKE/net/$net" ;;
+  connect) if [ -f "$FAKE/connect-fails" ]; then echo "fake: operation not supported" >&2; exit 1; fi
+    echo "$3" >> "$st/$net/networks" ;;
+  disconnect) grep -vx "$3" "$st/$net/networks" > "$FAKE/nets" || true; mv "$FAKE/nets" "$st/$net/networks" ;;
+  rm) shift 2
+    for net; do
+      if grep -qsx "$net" "$st"/*/networks "$st"/*/netmode; then echo "fake: network $net has active endpoints" >&2; exit 1; fi
+      rm -f "$FAKE/net/$net"
+    done ;;
+  esac
   exit 0 ;;
 inspect)
   if [ "$2" = -f ]; then f=$3; c=$4; else f=""; c=$2; fi
@@ -39,6 +73,10 @@ inspect)
     *compose.project*) cat "$st/$c/project" 2>/dev/null || true ;;
     "{{.State.Running}}") if [ "$(cat "$st/$c/running" 2>/dev/null)" = false ]; then echo false; else echo true; fi ;;
     *State.Running*State.Restarting*) case "$(cat "$st/$c/running" 2>/dev/null)" in false) echo false false ;; looping) echo true true ;; *) echo true false ;; esac ;;
+    *Config.Env*) cat "$st/$c/env" 2>/dev/null || true ;;
+    *image.version*) cat "$st/$c/release" 2>/dev/null || true ;;
+    *NetworkMode*) cat "$st/$c/netmode" 2>/dev/null || true ;;
+    *NetworkSettings*) cat "$st/$c/networks" 2>/dev/null || true ;;
     *Mounts*) cat "$st/$c/egress" 2>/dev/null || true ;;
     "{{.Image}}") cat "$st/$c/image" ;;
     "{{.Id}}") echo "id-$c" ;;
@@ -48,7 +86,9 @@ image)
   cat "$FAKE/img/$(echo "$5" | tr '/:' '__')" 2>/dev/null || exit 1 ;;
 ps) [ "$2 $3" != "-a --filter" ] || cat "$FAKE/mounts/$(echo "${4#volume=}" | tr / _)" 2>/dev/null || true ;;
 pull) echo "$2 $3" >> "$FAKE/pull.log" ;;
-start) echo true > "$st/$2/running" ;;
+start)
+  if [ -f "$st/$2/lost-network" ]; then echo "fake: network 9fbad864968f not found" >&2; exit 1; fi
+  echo true > "$st/$2/running" ;;
 top)
   # A session daemon's process while $st/<c>/sessions is not 0.
   [ -d "$st/$2" ] || exit 1
@@ -61,6 +101,7 @@ exec)
   echo "$c $*" >> "$FAKE/exec.log"
   case "$1" in
   claude) echo 2.0.0 ;;
+  test) [ ! -f "$st/$c/old-image" ] || exit 1 ;;
   ssh-keyscan) echo "127.0.0.1 ssh-ed25519 AAAA" ;;
   date) shift; date "$@" ;;
   sh)
@@ -120,7 +161,7 @@ func newFakeHost(t *testing.T, users ...string) *fakeHost {
 	h.write(filepath.Join(h.dir, "compose.yml"), "gw compose\n")
 	h.write(filepath.Join(h.data, "gateway/etc/users"), strings.Join(users, "\n")+"\n")
 	h.write(filepath.Join(h.fake, "img/srv_1"), "sha:1")
-	h.container("gw", map[string]string{"image": "sha:1", "wd": h.dir})
+	h.container("gw", map[string]string{"image": "sha:1", "wd": h.dir, "netmode": "net\n", "networks": "net\n"})
 	for _, u := range users {
 		h.write(filepath.Join(h.dir, "users", u, "compose.yml"), "user compose\n")
 		h.write(filepath.Join(h.dir, "users", u, ".env"), "RCC_NAME=rcc-"+u+"\nRCC_NETWORK=net\nCOMPOSE_PROJECT_NAME=rcc-"+u+"\n")

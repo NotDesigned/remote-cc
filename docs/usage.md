@@ -175,6 +175,7 @@ remote-cc                                          # 之后在这个目录里直
 - **选配置**：`--rcb` 和 `rcb use` 接受 `rcb profiles` 里的序号（如 `--rcb 2`）、配置的 id、Claude 邮箱或名称，也接受其中任意一段，只要只有一个配置含有它（如 `--rcb sola`）；有几个配置都含有时让你选。`rcb use` 不写配置时列出全部配置让你选。
 - **记在目录上**：`rcb use [<配置> [<服务器>-cc]]` 把配置和服务器记在当前目录上；之后在这个目录和子目录里，直接运行 `remote-cc`（或 `remote-cc -- --continue` 等）就以这个配置启动会话，`account login`、`account status` 等也不用写 `--rcb` 和服务器。没有用 `rcb use` 时，只有电脑只加入了一台服务器才能省略服务器。
 - **Claude 账号**：每个配置在容器里有固定的 Claude 账号 `rcb-<配置 id>`，凭据跟着配置走，几台电脑共用同一份登录。这些账号只能通过 `--rcb` 使用：`--account rcb-…` 和 `RCC_ACCOUNT` 都选不中它们，`--rcb` 和不同的 `--account` 同时给出时报错。`account status`、`account logout`、`account setup-token` 加 `--rcb` 时同样经节点运行，`account token --rcb <配置>` 保存长期令牌。
+- **服务器要求经出口时**：部署者可以要求所有会话都经出口。这时必须带 `--rcb`（或者先用 `rcb use` 记在目录上），否则 remote-cc 提示 `this server requires an exit`，不启动会话，也不登录；容器没有别的路通往外网。
 - **启动时要能连上 RCB**：每次启动会话，remote-cc 都向 RCB 要一份会话授权（见 [RCB：会话授权](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#grants)）。连不上 RCB 时新会话启动失败，已经在运行的会话不受影响。
 - **断开**：在 RCB 的工作台里断开这台电脑（见 [RCB：撤销](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#revocation)）。`remote-cc rcb logout` 只删除电脑上保存的连接，不会让它失效。
 - 这台电脑能从 RCB 读到什么、不能读到什么，见 [RCB：令牌种类和权限](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#tokens)；电脑和 RCB 账号的对应关系见 [RCB：对应关系](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#identity)。
@@ -210,6 +211,8 @@ remote-cc                                          # 之后在这个目录里直
 | `The server's gateway could not reach your container` | 你的容器停了或不存在，请部署者执行 `remote-cc server update`，它会启动停止的容器。 |
 | `Claude's commands cannot run on this computer` | 电脑上的 shell 不能用。Windows 上安装 Git for Windows，或用 `RCC_SHELL` 指定 `bash.exe` 的路径。 |
 | `… is now: remote-cc …` | 用了旧的命令名，按提示换成新名字，见 [CHANGELOG.md](../CHANGELOG.md)。 |
+| `this server needs remote-cc … or newer` | 部署者要求更新的 remote-cc：执行 `remote-cc update` 后重新启动会话。 |
+| `this server requires an exit` | 部署者要求所有会话都经出口：按提示用 `--rcb <配置>`，见上文「连接 RCB」。0.12 及更早的 remote-cc 不会提示，Claude Code 一直连不上网络；先执行 `remote-cc update`。 |
 | `this computer is not linked to remote-claude-browser` | 先执行 `remote-cc rcb login`。 |
 | `could not check profile …'s exit` 或 `still sees exit …` | 见上文「连接 RCB 后启动时的检查」。 |
 | 刚在电脑上改的文件，Claude 读到的还是旧内容 | 容器里对目录列表有几秒的缓存（见 [docs/architecture.md](architecture.md#文件通道)），稍等再试。 |

@@ -32,6 +32,8 @@ COPY --chmod=755 rcc-gateway-sync /usr/local/bin/rcc-gateway-sync
 COPY --chmod=755 rcc-enroll /usr/local/bin/rcc-enroll
 COPY --chmod=755 rcc-gateway-cmd /usr/local/bin/rcc-gateway-cmd
 COPY --chmod=755 rcc-self-invite /usr/local/bin/rcc-self-invite
+# Before /usr/local/bin/claude in PATH.
+COPY --chmod=755 rcc-claude /usr/local/sbin/claude
 # Gateway accounts may run exactly this one program as root (self-service invites).
 RUN printf 'ALL ALL=(root) NOPASSWD: /usr/local/bin/rcc-self-invite\n' > /etc/sudoers.d/rcc-self-invite \
  && chmod 440 /etc/sudoers.d/rcc-self-invite && visudo -cf /etc/sudoers.d/rcc-self-invite
