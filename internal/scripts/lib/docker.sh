@@ -144,7 +144,7 @@ recreate_user() {
   mark_pending "users/$1"
   ru_p=$(compose_project "rcc-$1")
   if [ -n "$ru_p" ] && [ "$ru_p" != "rcc-$1" ]; then docker rm -f "rcc-$1" >/dev/null; fi   # rcc <= 0.4.0 project name
-  if (cd "$DIR/users/$1" && docker compose up -d --force-recreate --quiet-pull >&2); then
+  if { ! must_exit "$1" || exit_net; } && (cd "$DIR/users/$1" && docker compose up -d --force-recreate --quiet-pull >&2); then
     rm -f "$DIR/users/$1/update-pending"
   else
     in_container "rcc-$1" rm -f /run/rcc-updating 2>/dev/null || true
@@ -159,7 +159,6 @@ stage_user() {
   printf '%s\n' "$2" | replace_file "$DIR/users/$1/compose.yml"
   su_env=""; su_net=""
   if must_exit "$1"; then
-    exit_net
     su_env="
       RCC_EXIT_REQUIRED: '1'"   # for client/probe.sh
     su_net="
@@ -253,7 +252,7 @@ as_set() {
 }
 
 # apply_settings COMPOSE NAME...: recreate the containers of these users that
-# are not as set, or leave them pending; print updated= and pending=.
+# are not as set, or leave them pending; print updated=, pending= and failed=.
 apply_settings() {
   as_compose=$1; shift
   as_users=""
@@ -266,9 +265,10 @@ apply_settings() {
   done
   start_worker
   for as_n in $as_users; do renew_user "$as_n"; done
+  keep_exit_net || true   # else the next server update does it
   echo "updated=$updated"
   echo "pending=$pending"
-  [ -z "$failed" ] || { echo "rcc: recreating failed:$failed (see the docker output above); it is retried in the background" >&2; exit 4; }
+  echo "failed=$failed"
 }
 
 # Users who must go out through an exit have their container on the network
@@ -286,29 +286,41 @@ must_exit() {
   [ "$(cat "$me_f" 2>/dev/null)" = on ]
 }
 
+# net_mode CONTAINER: its main network ("" if there is no such container).
+net_mode() { docker inspect -f '{{.HostConfig.NetworkMode}}' "$1" 2>/dev/null || true; }
+
 # on_user_net NAME: whether rcc-NAME was made for the network it belongs on.
 on_user_net() {
-  case "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "rcc-$1" 2>/dev/null)" in
+  case "$(net_mode "rcc-$1")" in
     "$NET-exit-only") must_exit "$1" ;;
     *) ! must_exit "$1" ;;
   esac
 }
 
+# exit_net_exists, make_exit_net: the network itself.
+exit_net_exists() { docker network inspect "$NET-exit-only" >/dev/null 2>&1; }
+make_exit_net() { exit_net_exists || docker network create -d macvlan --internal "$NET-exit-only" >/dev/null; }
+
+# gateway_on_exit_net: whether the gateway is on it.
+gateway_on_exit_net() {
+  docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' "$GW" 2>/dev/null | grep -qxF "$NET-exit-only"
+}
+
 # exit_net: make sure that there is an exit-only network with the gateway on
 # it, also the next gateway.
 exit_net() {
-  docker network inspect "$NET-exit-only" >/dev/null 2>&1 ||
-    docker network create -d macvlan --internal "$NET-exit-only" >/dev/null || return 1
-  if en_nets=$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' "$GW" 2>/dev/null) &&
-    ! printf '%s\n' "$en_nets" | grep -qxF "$NET-exit-only"; then
+  make_exit_net || return 1
+  if [ -n "$(net_mode "$GW")" ] && ! gateway_on_exit_net; then
     docker network connect "$NET-exit-only" "$GW" || return 1
   fi
+  # priority: never the gateway's main network (its NetworkMode).
   replace_file "$DIR/compose.override.yml" <<YML
 $own_mark
 services:
   gateway:
     networks:
-      - exit-only
+      exit-only:
+        priority: -1
 networks:
   exit-only:
     name: $NET-exit-only
@@ -316,12 +328,30 @@ networks:
 YML
 }
 
+# keep_exit_net: exit_net while a user needs it: one who must exit, or whose
+# container is still there. Else take the gateway off the network, which cuts
+# nobody off, and remove it: a gateway that names a network that is gone does
+# not start again.
+keep_exit_net() {
+  own_override "$DIR" || exit_net_exists || return 0
+  for kn_n in $(user_names); do
+    if must_exit "$kn_n" || ! on_user_net "$kn_n"; then exit_net; return; fi
+  done
+  if own_override "$DIR"; then rm -f "$DIR/compose.override.yml"; fi
+  exit_net_exists || return 0
+  if gateway_on_exit_net && { [ "$(net_mode "$GW")" = "$NET-exit-only" ] || ! docker network disconnect "$NET-exit-only" "$GW"; }; then
+    recreate_gateway || return 1
+  fi
+  docker network rm "$NET-exit-only" >/dev/null
+}
+
 # recreate_gateway: replace the gateway with a container from its compose file.
 # It keeps no session state and its host keys live in <data>/gateway/ssh, so
 # sessions passing through it reconnect to the new one by themselves.
 recreate_gateway() {
   mark_pending .
-  (cd "$DIR" && docker compose up -d --force-recreate >&2) && rm -f "$DIR/update-pending"
+  { ! own_override "$DIR" || make_exit_net; } &&
+    (cd "$DIR" && docker compose up -d --force-recreate >&2) && rm -f "$DIR/update-pending"
 }
 
 # recreate_egress: replace the egress host with a container from its compose

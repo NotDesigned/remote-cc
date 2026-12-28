@@ -52,6 +52,7 @@ RCC_PUBLIC_HOST=$PUBLIC_HOST
 COMPOSE_PROJECT_NAME=$NET
 ENV
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
+keep_exit_net || true
 cd "$DIR" || exit 3
 docker compose up -d --pull missing --quiet-pull >&2
 rm -f update-pending

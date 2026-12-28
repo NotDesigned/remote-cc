@@ -25,6 +25,31 @@ func (h *fakeHost) gatewayOnExitNet() bool {
 	return strings.Contains(h.read(filepath.Join(h.fake, "c/gw/networks")), "net-exit-only\n")
 }
 
+// upToDate brings everything to updateParams' files, so that the next server
+// update has only what the test then breaks.
+func (h *fakeHost) upToDate() {
+	h.t.Helper()
+	h.run("server/update.sh", "", updateParams()...)
+	if out, err := h.run("server/update.sh", "", updateParams()...); err != nil || !strings.Contains(out, "uptodate=1") {
+		h.t.Fatalf("%v %q", err, out)
+	}
+}
+
+// exitNetLeft is what there still is of the exit-only network.
+func (h *fakeHost) exitNetLeft() string {
+	var left []string
+	if exists(filepath.Join(h.fake, "net/net-exit-only")) {
+		left = append(left, "the network")
+	}
+	if exists(filepath.Join(h.dir, "compose.override.yml")) {
+		left = append(left, "the gateway's compose.override.yml")
+	}
+	if h.gatewayOnExitNet() {
+		left = append(left, "the gateway on it")
+	}
+	return strings.Join(left, ", ")
+}
+
 func TestRequireExit(t *testing.T) {
 	h := newFakeHost(t, "alice", "bob", "carol")
 	setting := filepath.Join(h.dir, "require-exit")
@@ -44,6 +69,11 @@ func TestRequireExit(t *testing.T) {
 		t.Fatalf("without macvlan: %v %q", err, h.composeLog())
 	}
 	os.Remove(filepath.Join(h.fake, "no-macvlan"))
+	h.write(filepath.Join(h.fake, "connect-fails"), "")
+	if _, err := requireExit(h, "", "on"); err == nil || !strings.Contains(h.stderr, "nothing was changed") || exists(setting) || h.exitNetLeft() != "" {
+		t.Fatalf("the gateway cannot join: %v %q, left: %s", err, h.stderr, h.exitNetLeft())
+	}
+	os.Remove(filepath.Join(h.fake, "connect-fails"))
 	mine := filepath.Join(h.dir, "users/bob/compose.override.yml")
 	h.write(mine, "services: {}\n")
 	if _, err := requireExit(h, "", "on"); err == nil || exists(setting) || h.read(mine) != "services: {}\n" {
@@ -132,6 +162,110 @@ func TestRequireExit(t *testing.T) {
 	}
 }
 
+// Once no user needs the network, the gateway leaves it, without being made
+// again: a gateway that names a network that is gone would not start.
+func TestExitNetworkGoes(t *testing.T) {
+	h := newFakeHost(t, "alice", "bob")
+	egressHost(t, h, "sha:e1")
+	set := func(name, value string) {
+		t.Helper()
+		if out, err := requireExit(h, name, value); err != nil {
+			t.Fatalf("%s %s: %v %q", name, value, err, out)
+		}
+	}
+	set("", "on")
+	if o := h.read(filepath.Join(h.dir, "compose.override.yml")); !strings.Contains(o, "exit-only:\n        priority: -1\n") {
+		t.Errorf("it may become the gateway's main network: %q", o)
+	}
+	set("bob", "off")
+	if h.exitNetLeft() == "" {
+		t.Fatal("gone while alice is on it")
+	}
+	h.write(filepath.Join(h.fake, "c/rcc-alice/sessions"), "1\n")
+	set("", "off")
+	if !h.gatewayOnExitNet() {
+		t.Fatal("alice's running session lost the gateway")
+	}
+	h.write(filepath.Join(h.fake, "c/rcc-alice/sessions"), "0\n")
+	if out, err := h.run("server/pending.sh", ""); err != nil || h.netOf("rcc-alice") != "net" || h.exitNetLeft() != "" {
+		t.Fatalf("worker: %v %q, alice on %q, left: %s", err, out, h.netOf("rcc-alice"), h.exitNetLeft())
+	}
+	if log := h.composeLog(); strings.Contains(log, h.dir+" compose up") {
+		t.Errorf("the gateway was made again: %q", log)
+	}
+	// By the setting itself, and with the last user who needed it.
+	set("", "on")
+	set("", "off")
+	if left := h.exitNetLeft(); left != "" {
+		t.Errorf("off left %s", left)
+	}
+	set("alice", "on")
+	if out, err := h.run("server/user-remove.sh", "", "NAME=alice", "PURGE=0", "FORCE=0"); err != nil {
+		t.Fatalf("%v %q", err, out)
+	}
+	if left := h.exitNetLeft(); left != "" {
+		t.Errorf("server user remove left %s", left)
+	}
+	// A gateway whose main network it is has to be made again.
+	set("bob", "on")
+	h.container("gw", map[string]string{"netmode": "net-exit-only\n"})
+	set("bob", "off")
+	if left := h.exitNetLeft(); left != "" || h.netOf("gw") != "net" {
+		t.Errorf("left %s; the gateway's main network is %q", left, h.netOf("gw"))
+	}
+}
+
+// The network was removed while nothing ran on it: server update makes what
+// needs it start again, and forgets it if nobody does.
+func TestUpdateWithoutExitNetwork(t *testing.T) {
+	for _, needed := range []bool{true, false} {
+		h := newFakeHost(t, "alice")
+		egressHost(t, h, "sha:e1")
+		if out, err := requireExit(h, "", "on"); err != nil {
+			t.Fatalf("%v %q", err, out)
+		}
+		h.upToDate()
+		h.container("gw", map[string]string{"running": "false\n", "lost-network": ""})
+		h.container("rcc-alice", map[string]string{"running": "false\n", "lost-network": ""})
+		os.Remove(filepath.Join(h.fake, "net/net-exit-only"))
+		if !needed {
+			os.Remove(filepath.Join(h.dir, "require-exit"))
+			os.Remove(filepath.Join(h.dir, "users/alice/compose.override.yml"))
+			h.container("rcc-alice", map[string]string{"netmode": "net\n"})
+			os.Remove(filepath.Join(h.fake, "c/rcc-alice/lost-network"))
+		}
+		out, err := h.run("server/update.sh", "", updateParams()...)
+		if err != nil {
+			t.Fatalf("needed %v: %v %q", needed, err, out)
+		}
+		for _, c := range []string{"gw", "rcc-alice"} {
+			if strings.TrimSpace(h.read(filepath.Join(h.fake, "c", c, "running"))) != "true" {
+				t.Errorf("needed %v: %s does not run", needed, c)
+			}
+		}
+		if needed && (!h.gatewayOnExitNet() || h.netOf("rcc-alice") != "net-exit-only") || !needed && h.exitNetLeft() != "" {
+			t.Errorf("needed %v: alice on %q, there is: %s", needed, h.netOf("rcc-alice"), h.exitNetLeft())
+		}
+	}
+}
+
+// One user's container cannot be replaced: the others are still reported.
+func TestSettingReportsFailures(t *testing.T) {
+	h := newFakeHost(t, "alice", "bob", "carol")
+	egressHost(t, h, "sha:e1")
+	h.write(filepath.Join(h.fake, "c/rcc-alice/sessions"), "1\n")
+	h.write(filepath.Join(h.fake, "compose-fails"), "users/bob")
+	for script, params := range map[string][]string{"server/require-exit.sh": {"NAME=", "VALUE=on"}, "server/require-version.sh": {"VERSION=0.13.0"}} {
+		out, err := h.run(script, "", withWorker(h, append(params, "COMPOSE_B64="+b64("user compose\n")))...)
+		if err != nil || !strings.Contains(out, "updated= carol\npending= alice(1)\nfailed= rcc-bob\n") {
+			t.Errorf("%s: %v %q", script, err, out)
+		}
+		if !exists(filepath.Join(h.dir, "users/bob/update-pending")) {
+			t.Errorf("%s: bob is not tried again", script)
+		}
+	}
+}
+
 // Changed back while sessions run: the container is not taken for one that
 // is about to lose its network any more.
 func TestRequireExitTakenBack(t *testing.T) {
@@ -159,6 +293,7 @@ func TestUpdateRestoresExit(t *testing.T) {
 	if out, err := requireExit(h, "", "on"); err != nil {
 		t.Fatalf("%v %q", err, out)
 	}
+	h.upToDate()
 	h.container("rcc-alice", map[string]string{"netmode": "net\n"})
 	os.Remove(filepath.Join(h.dir, "users/alice/compose.override.yml"))
 	os.Remove(filepath.Join(h.fake, "c/gw/networks"))
@@ -219,6 +354,15 @@ func TestRequireVersion(t *testing.T) {
 		}
 		if m := h.read(filepath.Join(h.fake, "c/rcc-alice/fs/rcc-require-version")); m != v+"\n" {
 			t.Errorf("alice's sessions are checked for %q", m)
+		}
+	}
+	// Her container has the check; one that waits for the image with it has not.
+	for old, want := range map[bool]string{false: "later=\n", true: "later= alice\n"} {
+		if old {
+			h.write(filepath.Join(h.fake, "c/rcc-alice/old-image"), "")
+		}
+		if out, err := set("0.13.0"); err != nil || !strings.HasSuffix(out, want) {
+			t.Errorf("old image %v: %v %q", old, err, out)
 		}
 	}
 	if list, _ := h.run("server/user-list.sh", ""); !strings.Contains(list, "\nversion=0.13.0\n") {

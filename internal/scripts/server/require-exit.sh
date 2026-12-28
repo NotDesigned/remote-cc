@@ -18,7 +18,10 @@ want=$VALUE
 if [ "$want" = on ]; then
   running "$NET-egress" || { echo "rcc: this server has no running egress host, so nobody would have a network; nothing was changed (install it with 'server egress --rcb URL')" >&2; exit 3; }
   overrides_free || exit 3
-  exit_net || { echo "rcc: this host cannot make the network for it (Docker's macvlan driver); nothing was changed" >&2; exit 4; }
+  exit_net || {
+    keep_exit_net || true   # takes back what exit_net did
+    echo "rcc: this host cannot make the network for it (Docker's macvlan driver); nothing was changed" >&2; exit 4
+  }
 fi
 if [ "$VALUE" = default ]; then rm -f "$f"; else echo "$VALUE" | replace_file "$f"; fi
 # shellcheck disable=SC2046,SC2086 # one name per word

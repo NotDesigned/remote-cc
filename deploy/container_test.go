@@ -441,6 +441,10 @@ func TestClaudeChecksVersion(t *testing.T) {
 	if out := run(nil, "--version"); out != "ran: --version\n" {
 		t.Errorf("not in a session: %q", out)
 	}
+	os.Remove(filepath.Join(c.dir, "environ"))
+	if out := run(session(""), "-p", "a  b"); out != ran {
+		t.Errorf("without /proc/1/environ: %q", out)
+	}
 	// While the container waits to be replaced, /run has the newer word.
 	c.write("run/rcc-require-version", "0.13.1\n")
 	if out := run(session("0.13.1"), "-p", "a  b"); out != ran {

@@ -1,7 +1,8 @@
 # shellcheck shell=sh
 # Sets the oldest remote-cc that may start sessions on this server: VERSION,
 # X.Y.Z, or "" for any. Containers are recreated with it, or stay pending while
-# sessions run in them (WORKER_B64 then does it); there it holds at once, too.
+# sessions run in them (WORKER_B64 then does it). There it holds at once, too,
+# but not in one that still waits for an image with deploy/rcc-claude (later=).
 : "${DIR:?}" "${VERSION?}" "${COMPOSE_B64:?}"
 lock_server
 load_server
@@ -21,3 +22,11 @@ else
 fi
 # shellcheck disable=SC2046 # one name per word
 apply_settings "$compose" $(user_names)
+later=""
+if [ -n "$VERSION" ]; then
+  for n in $(user_names); do
+    [ -f "$DIR/users/$n/update-pending" ] || continue
+    in_container "rcc-$n" test -x /usr/local/sbin/claude 2>/dev/null || later="$later $n"
+  done
+fi
+echo "later=$later"

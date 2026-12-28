@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -91,8 +92,7 @@ func RequireExit(c Config, name, value string) error {
 		"off":     "sessions may use the server's own network",
 		"default": "the server's setting applies",
 	}[value])
-	printUpdate(os.Stdout, f)
-	return nil
+	return printApplied(os.Stdout, f)
 }
 
 // RequireVersion sets the oldest remote-cc (X.Y.Z; "" for any) that may start
@@ -113,6 +113,18 @@ func RequireVersion(c Config, version string) error {
 	} else {
 		fmt.Printf("%s: only remote-cc %s or newer may start sessions\n", c.Dest, version)
 	}
-	printUpdate(os.Stdout, f)
+	return printApplied(os.Stdout, f)
+}
+
+// printApplied reports whose container has a new setting (apply_settings in
+// lib/docker.sh), who waits for it, and, as the error, whose failed.
+func printApplied(w io.Writer, f map[string]string) error {
+	printUpdate(w, f)
+	if l := strings.TrimSpace(f["later"]); l != "" {
+		fmt.Fprintf(w, "not checked yet: %s; the container cannot do it until it is replaced\n", l)
+	}
+	if x := strings.TrimSpace(f["failed"]); x != "" {
+		return fmt.Errorf("the setting is saved, but replacing %s failed (see above); it is retried in the background and by the next server update", x)
+	}
 	return nil
 }

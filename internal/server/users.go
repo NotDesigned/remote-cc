@@ -203,7 +203,11 @@ func printUsers(w io.Writer, out, target string) {
 		fmt.Fprintln(w, "not yet: the container keeps the network it has until it is replaced, once its sessions end (or by server update)")
 	}
 	if version != "" {
-		fmt.Fprintf(w, "only remote-cc %s or newer may start sessions (server require-version)\n", version)
+		fmt.Fprintf(w, "only remote-cc %s or newer may start sessions (server require-version)", version)
+		if pending {
+			fmt.Fprint(w, "; a pending container may check it only once it is replaced")
+		}
+		fmt.Fprintln(w)
 	}
 	if egress {
 		fmt.Fprintln(w, "egress host: an update waits for the --rcb sessions to end")
