@@ -240,6 +240,15 @@ remote-cc server require-exit "$ADMIN" off
 remote-cc server user require-exit "$ADMIN" owner default
 sudo docker rm -f remote-cc-egress >/dev/null
 
+step "server require-version: a remote-cc that does not say its version is too old"
+expect_fail remote-cc server require-version "$ADMIN" 0.12.0
+remote-cc server require-version "$ADMIN" 0.13.0
+if out=$(ssh -o BatchMode=yes "$alias" 'RCC_SOCK=x claude -p hi' 2>&1); then fail "it started Claude Code"; fi
+case "$out" in *"needs remote-cc 0.13.0 or newer"*) ;; *) fail "no word about the version: $out" ;; esac
+ssh -o BatchMode=yes "$alias" claude --version | grep -q "(Claude Code)" || fail "claude --version outside a session"
+tty_run "cd '$proj' && remote-cc --claude /usr/local/bin/fake-claude $alias"
+remote-cc server require-version "$ADMIN" off
+
 step "server update during a session: gateway now, the user's container once the session ends"
 printf 'FROM %s\nRUN echo v2 > /etc/rcc-image-mark\n' "$IMAGE" | sudo docker build -q -t rcc-test:v2 - >/dev/null
 cat > /tmp/fake-long <<'EOF'

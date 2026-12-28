@@ -85,6 +85,17 @@ remote-cc server list --forget root@<服务器>  # 从列表里删掉已经不�
 - 你的电脑在 `~/.ssh/remote-cc/servers.json` 里记住 `server setup`、`server init`、`server migrate`、`server update` 操作过的服务器（ssh 目标、命令行上的 ssh 参数、安装目录），`server remove` 时删除。
 - 镜像里的 Claude Code 版本固定，自动更新已关闭。升级 Claude Code 就执行 `server update`。
 
+### 要求电脑上的 remote-cc 更新
+
+```sh
+remote-cc server require-version root@<服务器> 0.13.0  # 只有 0.13.0 或更新的 remote-cc 能启动会话
+remote-cc server require-version root@<服务器> off     # 不限制（默认）
+```
+
+- 对整台服务器生效。更旧的 remote-cc 启动会话时，Claude Code 的位置显示 `this server needs remote-cc … or newer … run: remote-cc update`。只拦新会话：正在进行的会话和断线重连不受影响，`update`、`doctor`、`account …`、`device …` 和管理命令也照常可用。
+- 不能高于服务器自己的版本（先执行 `server update`），也不能低于 0.13.0：更早的 remote-cc 不报告版本，一律当作太旧。开发版（不是 `X.Y.Z`）总是放行。
+- 当前的要求显示在 `server user list` 下面。它只用来提醒没有更新的电脑，不是安全边界：用户是自己容器里的 root，可以绕过。
+
 ## 移除
 
 ```sh
@@ -121,7 +132,8 @@ remote-cc server migrate --user owner root@<服务器>
 | --- | --- |
 | `compose.yml`、`.env` | 网关的 compose 文件和设置 |
 | `require-exit`，也在 `users/<用户名>/` 里 | 是否必须经出口（见「出口主机」）；没有这个文件就是没有设置 |
-| `compose.override.yml`，也在 `users/<用户名>/` 里 | 只在设置过必须经出口的服务器上有，把容器接到没有外网的网络 |
+| `require-version` | 能启动会话的最低 remote-cc 版本（见「更新」）；没有这个文件就是不限制 |
+| `compose.override.yml`，也在 `users/<用户名>/` 里 | 由上面两种设置生成；没有设置时没有这个文件 |
 | `.lock` | 让同一时间只有一个管理命令在改这台服务器 |
 | `multi-user` | 多用户部署的标记；单容器部署没有它，要先迁移（见「迁移」） |
 | `users/<用户名>/` | 这个用户容器的 compose 文件和 `.env` |
@@ -147,7 +159,7 @@ remote-cc server migrate --user owner root@<服务器>
 
 ## 备份
 
-要备份的是 `<数据目录>`：全部服务器用户的公钥、Claude 账号、历史档案和主机密钥都在里面。`<安装目录>` 里的 compose 文件和 `.env` 由 remote-cc 生成，出口主机的令牌可以重新批准，「必须经出口」的设置要重新执行；镜像随时可以重新拉取。
+要备份的是 `<数据目录>`：全部服务器用户的公钥、Claude 账号、历史档案和主机密钥都在里面。`<安装目录>` 里的 compose 文件和 `.env` 由 remote-cc 生成，出口主机的令牌可以重新批准，`require-exit` 和 `require-version` 要重新设置；镜像随时可以重新拉取。
 
 恢复时按「换服务器」的做法：先把 `<数据目录>` 放回原位置，再用你原来的服务器用户名执行 `server setup --user <用户名>`，然后对其他服务器用户各执行一次 `server user add`，它们会接着用原来的数据和公钥（顺带输出的邀请码不用发出去）。
 
