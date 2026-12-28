@@ -154,6 +154,7 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **进入命名空间**：会话开始时，`rcc-shim` 从该服务器用户自己的 socket 取得命名空间的文件描述符，进入后做启动检查（见 [docs/usage.md](usage.md#rcb-checks)），再启动 claude。所以不依赖 `HTTPS_PROXY`：claude、WebFetch、http 类 MCP 服务器和遥测都只能经节点出网。Bash 命令、hooks、stdio MCP 服务器和文件照常在电脑上，用电脑的网络，登录凭据不带过去（见上文[命令通道](#命令通道)）。`--rcb` 会话不转发电脑上的端口（见下文「代替 claude」）：claude 所在的命名空间里只有通往节点的路。
 - **socket**：每个用户容器只挂载自己的 `<数据目录>/egress/users/<用户名>`。socket 先在只有 `rcc-egress` 能写的目录里建好，再移进去，用户放进去的符号链接不会被跟随。每个用户同时只处理有限个请求（`internal/egress/sockets.go` 的 `maxRequests`），多的排队。
 - **复查**：运行中的会话不依赖 RCB。`rcc-egress` 每 5 分钟（`internal/egress/daemon.go` 的 `RefreshEvery`）只为正在运行的节点、按 RCB 用户逐个复查：用户被停用、配置不再绑定这个节点、节点被删除或配置变了时，停止这个用户的这个节点，正在用它的会话断网；RCB 连不上或回答不明确（包括它前面的反向代理自己返回的 403、404 页面）时保持运行。主机令牌连续两轮被拒绝（`deniedLimit`）后，停止所有节点。
+- **必须经出口**（`server require-exit`，操作见 [deploy/README.md](../deploy/README.md#必须经出口)）：这样的用户容器不在普通的私有网络上，而在另一个网络 `<实例名>-exit-only` 上，那里只有网关和其他同样受限的容器，没有默认路由，也不转发外部的 DNS 查询。会话进入节点的命名空间只靠自己的 socket，和容器在哪个网络无关，所以 `--rcb` 照常可用。网络写在 `compose.override.yml` 里，0.12 及更早的 `server update` 不改它，不会悄悄取消限制。容器里的 `RCC_EXIT_REQUIRED` 和 `/run/rcc-exit-required`（等待重建时）只供 remote-cc 给出提示。
 - **何时停止**：会话在运行期间一直不关闭向 `rcc-egress` 要命名空间的那个连接，所以 `rcc-egress` 知道哪些命名空间有会话在用（0.11 及更早的 remote-cc 要到后就关闭，它的会话按运行 24 小时算）。会话结束后命名空间和 Mihomo 继续运行，直到复查让它停止、到达数量上限时为别人腾位置、这个服务器用户被移除，或出口主机重启。
 
 ## 安全模型
@@ -166,6 +167,7 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **管理命令之间**：每台服务器一把锁，两个管理员或后台进程同时操作时排队。
 - **邀请码**：一次性、有时限；网关一半和容器一半分开存放，未使用的邀请码不能打开任何转发。用户自己发的邀请码由 `rcc-self-invite` 写入，只接受调用者自己的账号和一把 ed25519 公钥，有效期和未用邀请码的数量都有上限（见 [docs/usage.md](usage.md#设备)）。
 - **转发的端口**：容器回环地址上转发的端口，容器里的任何进程都能连，例如经它使用电脑上带凭据的 API 代理。容器只属于这个服务器用户，和容器里的 root 能在电脑上执行命令是同一个前提。
+- **必须经出口**：容器里的 root 没有 `NET_ADMIN` 和 `NET_RAW`，不能加网卡、路由或伪造报文，也连不到宿主机上的服务。它保证的是流量不从服务器的地址直接出去：用户仍然可以让流量经他自己的电脑（会话的命令本来就在那里执行），能逃出容器的人（见这一节的「容器边界因此变弱」）也不受它限制。
 - **出口主机**：能拿到在这里运行过会话的 RCB 用户的节点配置和凭据；`rcb-*` 账号的 Claude 凭据保存在用户容器里。两种令牌各自能做什么、怎样撤销，见 [RCB：令牌种类和权限](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#tokens) 和 [RCB：撤销](https://github.com/NotDesigned/remote-claude-browser/blob/main/docs/remote-cc.md#revocation)。
 
 ## 已知限制
@@ -189,6 +191,7 @@ rcc-egress ◄── 每个服务器用户自己的 socket ── rcc-<用户名
 - **默认每台电脑一个 Claude 账号和历史档案**：同一个人换电脑的效果和在新电脑上直接装 Claude Code 一样；需要共用时显式用 `--account`、`--profile`。
 - **镜像由 CI 构建**：本地构建镜像会临时占用大量构建缓存（见 [CONTRIBUTING.md](../CONTRIBUTING.md#镜像)），服务器只拉取镜像。
 - **出网用网络命名空间而不是代理变量**：`HTTPS_PROXY` 拦不住不读它的程序；命名空间里没有别的出口，Mihomo 停止时就是断网。
+- **没有外网的网络用 macvlan，不用 bridge**：在 bridge 上（`internal` 的也一样），宿主机总有一个 IPv6 链路本地地址，容器里的 root 打开 IPv6 就能连到宿主机上监听的服务，例如没有认证的代理。没有父网卡的 macvlan 上只有容器，也不用改宿主机的防火墙。
 - **自己做续接，不用 tmux 或 mosh**：tmux 只能保住终端，命令和文件通道照样断；mosh 要求开放 UDP 端口，也不承载文件和命令。在 ssh 之上加一层可续接字节流，三种流一起保住，也不用多开端口。
 - **会话守护进程放在 rcc-shim 里**：rcc-shim 本来就按版本上传到容器，守护进程跟着它走，不需要改服务端镜像，不同版本的 remote-cc 可以同时连同一个容器。
 - **更新推迟到容器空闲，而不是拒绝或强制**：拒绝会让一个一直开着会话的用户挡住整台服务器的更新，强制会打断别人的工作。逐个容器推迟后，空闲的立即更新，忙的在会话结束后几秒内更新。

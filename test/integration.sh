@@ -222,6 +222,24 @@ step "server update"
 remote-cc server update --image "$IMAGE" "$ADMIN"
 [ "$(ssh -o BatchMode=yes "$alias" hostname)" = rcc-owner ] || fail "after update"
 
+step "server require-exit: no way out of the container but the egress host's"
+expect_fail remote-cc server require-exit "$ADMIN" on
+# Stands in for the egress host: only sessions with --rcb would need a real one.
+sudo docker run -d --name remote-cc-egress --entrypoint sleep "$IMAGE" infinity >/dev/null
+online() { ssh -o BatchMode=yes "$alias" 'exec 3<>/dev/tcp/github.com/443' 2>/dev/null; }
+online || fail "rcc-owner has no network to begin with"
+remote-cc server require-exit "$ADMIN" on
+remote-cc server user list "$ADMIN" | grep -Eq '^owner .* yes$' || fail "server user list does not show the exit"
+[ "$(ssh -o BatchMode=yes "$alias" hostname)" = rcc-owner ] || fail "rcc-owner is unreachable on the exit-only network"
+expect_fail online
+if out=$(cd "$proj" && remote-cc --claude /usr/local/bin/fake-claude "$alias" 2>&1); then fail "a session without --rcb started"; fi
+case "$out" in *"requires an exit"*) ;; *) fail "no word about the exit: $out" ;; esac
+remote-cc server user require-exit "$ADMIN" owner off
+online || fail "the user's own setting did not give the network back"
+remote-cc server require-exit "$ADMIN" off
+remote-cc server user require-exit "$ADMIN" owner default
+sudo docker rm -f remote-cc-egress >/dev/null
+
 step "server update during a session: gateway now, the user's container once the session ends"
 printf 'FROM %s\nRUN echo v2 > /etc/rcc-image-mark\n' "$IMAGE" | sudo docker build -q -t rcc-test:v2 - >/dev/null
 cat > /tmp/fake-long <<'EOF'

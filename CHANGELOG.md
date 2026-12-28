@@ -8,7 +8,9 @@
 
 ### 新增
 
-无
+- 部署者可以要求所有会话都经出口（`--rcb`）：`remote-cc server require-exit root@<服务器> on`，`remote-cc server user require-exit root@<服务器> <用户名> on|off|default` 给单个用户另外设置。受限用户的容器没有通往外网的路，只剩出口主机的节点，旧版本的 remote-cc 也绕不过去。默认不要求，见 [deploy/README.md](deploy/README.md#必须经出口)。
+- `server user list` 多一列 EXIT REQUIRED。
+- 服务器要求经出口时，不带 `--rcb` 的会话和登录直接说明要用什么命令，`doctor` 也会提示。
 
 ### 变更
 
@@ -20,7 +22,8 @@
 
 ### 升级步骤
 
-无
+- 不需要做什么：没有打开 `require-exit` 的服务器和以前一样。
+- 打开 `require-exit` 之前，先让所有管理员更新 remote-cc：0.12 及更早的版本用 `server user add` 新建的用户不受限制，直到新版本执行一次 `server update`。
 
 ## 0.12.0（2026-12-26）
 
