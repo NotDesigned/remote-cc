@@ -8,6 +8,24 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## 0.13.0（2026-12-28）
+
+### 新增
+
 - 部署者可以要求所有会话都经出口（`--rcb`）：`remote-cc server require-exit root@<服务器> on`，`remote-cc server user require-exit root@<服务器> <用户名> on|off|default` 给单个用户另外设置。受限用户的容器没有通往外网的路，只剩出口主机的节点，旧版本的 remote-cc 也绕不过去。默认不要求，见 [deploy/README.md](deploy/README.md#必须经出口)。
 - 部署者可以规定能启动会话的最低 remote-cc 版本：`remote-cc server require-version root@<服务器> 0.13.0`（`off` 取消，默认不限制）。更旧的 remote-cc 启动会话时显示要执行 `remote-cc update`；正在进行的会话不受影响。见 [deploy/README.md](deploy/README.md#要求电脑上的-remote-cc-更新)。
 - remote-cc 启动会话时向服务器报告自己的版本。
