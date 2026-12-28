@@ -4,7 +4,10 @@
 rcb_guard
 account_prep
 account_env
-# rcbLogin drives the terminal through a pipe; give the pty its real size.
+# rcbLogin drives the terminal through a pipe (TTY_COLS is set). Over a shared
+# connection ssh then turns every setting of the pty off, and each line of the
+# output would begin where the last one ended.
+if [ -n "${TTY_COLS:-}" ]; then stty sane iutf8 2>/dev/null || true; fi
 if [ "${TTY_COLS:-0}" -gt 0 ] 2>/dev/null; then stty cols "$TTY_COLS" rows "$TTY_ROWS" 2>/dev/null || true; fi
 if [ -n "${RCB_NODE:-}" ]; then
   : "${SHIM:?}"
