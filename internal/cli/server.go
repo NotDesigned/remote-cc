@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"remote-cc/internal/remote"
@@ -67,6 +69,9 @@ var (
 		}
 		return server.Egress(c, in.s("--rcb"))
 	})
+	runRequireExit = admin(func(in *invocation, c server.Config) error {
+		return requireExit(c, "", in.pos[1], "on", "off")
+	})
 	runServerMigrate = admin(func(in *invocation, c server.Config) error {
 		if in.s("--user") == "" {
 			return badUsage{errors.New("server migrate needs --user NAME (the name the current owner gets)")}
@@ -117,7 +122,18 @@ var (
 	runUserRebuild = admin(func(in *invocation, c server.Config) error {
 		return server.UserRebuild(c, in.pos[1], in.b("--force"))
 	})
+	runUserRequireExit = admin(func(in *invocation, c server.Config) error {
+		return requireExit(c, in.pos[1], in.pos[2], "on", "off", "default")
+	})
 	runUserRemove = admin(func(in *invocation, c server.Config) error {
 		return server.UserRemove(c, in.pos[1], in.b("--purge"), in.b("--force"))
 	})
 )
+
+// requireExit is server.RequireExit with a value that is one of values.
+func requireExit(c server.Config, name, value string, values ...string) error {
+	if !slices.Contains(values, value) {
+		return badUsage{fmt.Errorf("%q is not one of: %s", value, strings.Join(values, ", "))}
+	}
+	return server.RequireExit(c, name, value)
+}

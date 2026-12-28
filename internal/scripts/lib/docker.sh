@@ -153,10 +153,25 @@ recreate_user() {
 }
 
 # stage_user NAME COMPOSE: rcc-NAME is to be recreated from the compose file
-# COMPOSE.
+# COMPOSE, on the network it belongs on.
 stage_user() {
   mark_pending "users/$1"
   printf '%s\n' "$2" | replace_file "$DIR/users/$1/compose.yml"
+  if must_exit "$1"; then
+    exit_net
+    replace_file "$DIR/users/$1/compose.override.yml" <<YML
+$exit_mark
+services:
+  remote-cc:
+    environment:
+      RCC_EXIT_REQUIRED: "1" # for client/probe.sh
+networks:
+  remote-cc:
+    name: $NET-exit-only
+YML
+  elif exit_file "$DIR/users/$1"; then
+    rm -f "$DIR/users/$1/compose.override.yml"
+  fi
 }
 
 # data_owner: the gateway of another server whose data is $DATA, if there is
@@ -176,6 +191,8 @@ renew_user() {
     if recreate_user "$1"; then updated="$updated $1"; else failed="$failed rcc-$1"; fi
   else
     in_container "rcc-$1" touch /run/rcc-update-pending 2>/dev/null || true   # tells their sessions
+    if must_exit "$1"; then rn_do='touch'; else rn_do='rm'; fi
+    in_container "rcc-$1" "$rn_do" -f /run/rcc-exit-required 2>/dev/null || true   # and those to come
     pending="$pending $1($rn_n)"
   fi
 }
@@ -186,7 +203,61 @@ updated=""; pending=""; failed=""
 user_current() {
   [ ! -f "$DIR/users/$1/update-pending" ] && [ "$(docker inspect -f '{{.Image}}' "rcc-$1" 2>/dev/null)" = "$3" ] &&
     [ "$2" = "$(cat "$DIR/users/$1/compose.yml" 2>/dev/null)" ] && [ "$(compose_project "rcc-$1")" = "rcc-$1" ] &&
-    [ "$(egress_src "rcc-$1")" = "$DATA/egress/users/$1" ]
+    [ "$(egress_src "rcc-$1")" = "$DATA/egress/users/$1" ] && on_user_net "$1"
+}
+
+# Users who must go out through an exit (server require-exit) have their
+# container on the network $NET-exit-only instead of $NET. Only the gateway and
+# the other such containers are on it, and nothing leads out of it: what is left
+# to a session is the egress host's namespace, which it enters through the
+# user's socket. It is a macvlan without a parent device, not a bridge: on a
+# bridge, an internal one too, a container's root can reach whatever listens on
+# this host (its IPv6 link-local address is always there).
+#
+# The network is named in a compose.override.yml, which docker compose adds to
+# the compose.yml beside it: rcc <= 0.12 writes only that one, so its server
+# update leaves the user where they are.
+
+exit_mark='# server require-exit'   # the first line of these files
+
+# exit_file DIR: whether DIR has such a file (and not one of the deployer's).
+exit_file() { [ "$(head -1 "$1/compose.override.yml" 2>/dev/null)" = "$exit_mark" ]; }
+
+# must_exit NAME: whether this user must: their own setting, else the server's.
+must_exit() {
+  me_f="$DIR/users/$1/require-exit"
+  [ -f "$me_f" ] || me_f="$DIR/require-exit"
+  [ "$(cat "$me_f" 2>/dev/null)" = on ]
+}
+
+# on_user_net NAME: whether rcc-NAME was made for the network it belongs on.
+on_user_net() {
+  case "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "rcc-$1" 2>/dev/null)" in
+    "$NET-exit-only") must_exit "$1" ;;
+    *) ! must_exit "$1" ;;
+  esac
+}
+
+# exit_net: make sure that there is an exit-only network with the gateway on
+# it, also the next gateway.
+exit_net() {
+  docker network inspect "$NET-exit-only" >/dev/null 2>&1 ||
+    docker network create -d macvlan --internal "$NET-exit-only" >/dev/null || return 1
+  if en_nets=$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' "$GW" 2>/dev/null) &&
+    ! printf '%s\n' "$en_nets" | grep -qxF "$NET-exit-only"; then
+    docker network connect "$NET-exit-only" "$GW" || return 1
+  fi
+  replace_file "$DIR/compose.override.yml" <<YML
+$exit_mark
+services:
+  gateway:
+    networks:
+      - exit-only
+networks:
+  exit-only:
+    name: $NET-exit-only
+    external: true
+YML
 }
 
 # recreate_gateway: replace the gateway with a container from its compose file.

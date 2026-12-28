@@ -66,3 +66,31 @@ func Egress(c Config, rcbURL string) error {
 	}
 	return nil
 }
+
+// RequireExit sets whether sessions must go out through an exit (--rcb), for
+// the whole server or for the user name alone: value is on or off, or for a
+// user "default", the server's setting. It is the containers' network that
+// enforces it (lib/docker.sh); one with sessions changes over when they end.
+func RequireExit(c Config, name, value string) error {
+	open, who := c.open, "every user of "+c.Dest+" (a user's own setting comes first)"
+	if name != "" {
+		open, who = func() (*remote.Conn, error) { return c.openUser(name) }, "user "+name
+	}
+	conn, err := open()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "NAME", name, "VALUE", value,
+		"COMPOSE_B64", remote.Base64(deploy.ComposeUser))+c.workerParam(), scripts.Host("server/require-exit.sh"))
+	if err != nil {
+		return fmt.Errorf("setting require-exit failed: %w", err)
+	}
+	fmt.Printf("%s: %s\n", who, map[string]string{
+		"on":      "sessions need an exit (--rcb)",
+		"off":     "sessions may use the server's own network",
+		"default": "the server's setting applies",
+	}[value])
+	printUpdate(os.Stdout, f)
+	return nil
+}

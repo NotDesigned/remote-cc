@@ -25,6 +25,7 @@ func TestUserCommandsCheckName(t *testing.T) {
 		"invite":  UserInvite(c, "../x", "", 0),
 		"config":  UserConfig(c, "../x", ""),
 		"migrate": Migrate(c, "../x", "", false),
+		"exit":    RequireExit(c, "../x", "on"),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "invalid user name") {
 			t.Errorf("%s: %v", name, err)

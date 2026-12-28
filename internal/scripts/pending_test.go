@@ -327,10 +327,10 @@ func TestUserListShowsPending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "user=alice|") || !strings.HasSuffix(strings.SplitN(out[strings.Index(out, "user=alice|"):], "\n", 2)[0], "|pending") {
+	if !strings.Contains(out, "user=alice|") || !strings.HasSuffix(strings.SplitN(out[strings.Index(out, "user=alice|"):], "\n", 2)[0], "|pending|no") {
 		t.Errorf("alice not pending: %q", out)
 	}
-	if !strings.Contains(out, "|-\n") || !strings.Contains(out, "egress=pending\n") {
+	if !strings.Contains(out, "|-|no\n") || !strings.Contains(out, "egress=pending\n") {
 		t.Errorf("bob / egress: %q", out)
 	}
 	if !strings.Contains(h.read(filepath.Join(h.fake, "worker.log")), "pending-worker.sh") {

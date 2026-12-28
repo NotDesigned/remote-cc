@@ -25,7 +25,7 @@ esac
 script=$(head -1 | base64 -d | gzip -dc)
 param() { printf '%s\n' "$script" | sed -n "s/^$1='\(.*\)'\$/\1/p" | head -1; }
 case "$script" in
-*"docker network create"*)
+*"docker network create \"\$NET\""*)
   [ -z "$(param PUBLIC_HOST)" ] || param PUBLIC_HOST > "$SRV/host" ;;
 *"add_user_keys \"\$NAME\""*) param NAME > "$SRV/user" ;;
 esac

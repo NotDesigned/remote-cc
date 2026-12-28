@@ -1,6 +1,9 @@
 # shellcheck shell=sh
-# One "user=name|state|keys|sessions|size|update" line per user, then
-# "egress=pending" while the egress host waits for an update. Restarts the
+# One "user=name|state|keys|sessions|size|update|exit" line per user, then
+# "egress=pending" while the egress host waits for an update and "exit=on" or
+# off, the server's require-exit. exit: whether the user must use an exit;
+# "(own)": by a setting of their own; "not yet": their container is still on
+# the other network. Restarts the
 # pending-update worker (WORKER_B64, see lib/docker.sh) if updates wait and
 # it is not running (after a reboot, say).
 : "${DIR:?}"
@@ -13,7 +16,11 @@ for n in $(user_names); do
   size=$(du -sh "$DATA/users/$n" 2>/dev/null | cut -f1)
   upd=-
   if [ -f "$DIR/users/$n/update-pending" ]; then upd=pending; fi
-  echo "user=$n|$st|$keys|$(active_sessions "rcc-$n")|$size|$upd"
+  if must_exit "$n"; then ex=yes; else ex=no; fi
+  if [ -f "$DIR/users/$n/require-exit" ]; then ex="$ex (own)"; fi
+  if [ "$st" != missing ] && ! on_user_net "$n"; then ex="$ex, not yet"; fi
+  echo "user=$n|$st|$keys|$(active_sessions "rcc-$n")|$size|$upd|$ex"
 done
 if [ -f "$DIR/egress/update-pending" ]; then echo "egress=pending"; fi
+echo "exit=$(cat "$DIR/require-exit" 2>/dev/null || echo off)"
 start_worker

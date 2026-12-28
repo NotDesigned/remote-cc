@@ -19,7 +19,9 @@ import (
 // $FAKE/compose-fails exists, compose fails with status 7 in every directory
 // whose path contains that file's text; $FAKE/compose-hook is run in each
 // "compose". $FAKE/mounts/<path, / as _> names the containers that mount
-// <path>. $FAKE/c/<container>/evil is run
+// <path>. $FAKE/net/<network> is there once "network create" ran; of a
+// container, <container>/netmode is the network its files named when compose
+// made it, and of the gateway, networks are those beside net. $FAKE/c/<container>/evil is run
 // instead of any sh the scripts start in that container: its user is root there.
 const fakeDocker = `#!/bin/sh
 st="$FAKE/c"
@@ -29,6 +31,22 @@ compose)
   echo "$(pwd) $*" >> "$FAKE/compose.log"
   if [ -f "$FAKE/compose-hook" ]; then . "$FAKE/compose-hook"; fi
   if [ -f "$FAKE/compose-fails" ] && pwd | grep -qF -- "$(cat "$FAKE/compose-fails")"; then exit 7; fi
+  net=$(sed -n 's/^ *name: //p' compose.override.yml 2>/dev/null)
+  case "$(pwd)" in
+  */users/*) c=$st/rcc-$(basename "$(pwd)"); mkdir -p "$c"; echo "${net:-$(sed -n 's/^RCC_NETWORK=//p' .env)}" > "$c/netmode" ;;
+  */egress) ;;
+  *) [ ! -d "$st/gw" ] || echo "$net" > "$st/gw/networks" ;;
+  esac
+  exit 0 ;;
+network)
+  for net; do :; done
+  case "$2" in
+  inspect) [ -f "$FAKE/net/$net" ] || exit 1 ;;
+  create) if [ -f "$FAKE/no-macvlan" ]; then echo "fake: no such driver" >&2; exit 1; fi
+    mkdir -p "$FAKE/net"; echo "$*" > "$FAKE/net/$net" ;;
+  connect) echo "$3" >> "$st/$net/networks" ;;
+  rm) shift 2; for net; do rm -f "$FAKE/net/$net"; done ;;
+  esac
   exit 0 ;;
 inspect)
   if [ "$2" = -f ]; then f=$3; c=$4; else f=""; c=$2; fi
@@ -39,6 +57,8 @@ inspect)
     *compose.project*) cat "$st/$c/project" 2>/dev/null || true ;;
     "{{.State.Running}}") if [ "$(cat "$st/$c/running" 2>/dev/null)" = false ]; then echo false; else echo true; fi ;;
     *State.Running*State.Restarting*) case "$(cat "$st/$c/running" 2>/dev/null)" in false) echo false false ;; looping) echo true true ;; *) echo true false ;; esac ;;
+    *NetworkMode*) cat "$st/$c/netmode" 2>/dev/null || true ;;
+    *NetworkSettings*) cat "$st/$c/networks" 2>/dev/null || true ;;
     *Mounts*) cat "$st/$c/egress" 2>/dev/null || true ;;
     "{{.Image}}") cat "$st/$c/image" ;;
     "{{.Id}}") echo "id-$c" ;;
