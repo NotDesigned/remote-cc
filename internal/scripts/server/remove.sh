@@ -21,8 +21,8 @@ done
 if [ -d egress ]; then (cd egress && docker compose down >&2); fi
 if [ -f compose.yml ]; then docker compose down --rmi all >&2 || docker compose down >&2; fi
 docker network rm "$NET" "$NET-exit-only" >/dev/null 2>&1 || true
-if exit_file .; then rm -f compose.override.yml; fi
-rm -rf users egress require-exit update-pending pending-worker.* .single-* .rcc.* compose.yml multi-user
+if own_override .; then rm -f compose.override.yml; fi
+rm -rf users egress require-exit require-version update-pending pending-worker.* .single-* .rcc.* compose.yml multi-user
 echo "rcc: removed the gateway and all user containers" >&2
 if [ "$PURGE" != 1 ]; then
   rm -f .lock

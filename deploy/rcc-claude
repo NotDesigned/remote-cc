@@ -1,0 +1,24 @@
+#!/bin/sh
+# The first claude in the container's PATH: runs Claude Code, but no session of
+# a remote-cc older than the deployer wants (server require-version). The check
+# is here because any remote-cc shows what claude prints, while its own scripts
+# come from the user's computer. It is a help, not a boundary: a user is root
+# in their container.
+real=/usr/local/bin/claude
+# /run: set while the container waits to be replaced (lib/docker.sh).
+min=$(cat /run/rcc-require-version 2>/dev/null || tr '\0' '\n' < /proc/1/environ | sed -n 's/^RCC_REQUIRE_VERSION=//p')
+# Only what starts a session (RCC_SOCK, client/launch.sh): not the sign-in
+# commands, nor what a Claude Code that already runs starts.
+if [ -n "$min" ] && [ -n "${RCC_SOCK:-}" ] && [ "${1:-}" != auth ] && [ "$(readlink "/proc/$PPID/exe")" != "$real" ]; then
+  has=${RCC_CLIENT_VERSION:-0}   # remote-cc before 0.13.0 does not say
+  case "$has" in
+    *[!0-9.]*) ;;   # a development build
+    *)
+      if [ "$(printf '%s\n%s\n' "$min" "$has" | sort -V | head -n 1)" != "$min" ]; then
+        [ "$has" != 0 ] || has="an older one"
+        echo "rcc: this server needs remote-cc $min or newer, and this computer has $has; run: remote-cc update" >&2
+        exit 1
+      fi ;;
+  esac
+fi
+exec "$real" "$@"

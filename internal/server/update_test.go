@@ -55,8 +55,9 @@ func TestPrintUsersPending(t *testing.T) {
 
 func TestPrintUsersExit(t *testing.T) {
 	var b strings.Builder
-	printUsers(&b, "user=alice|running|2|1|10M|pending|yes, not yet\nuser=bob|running|1|0|5M|-|no (own)\nexit=on\n", "host")
-	for _, want := range []string{"EXIT REQUIRED\n", "pending  yes, not yet\n", "no (own)\n", "the server's setting is on\n", "not yet: the container keeps the network it has"} {
+	printUsers(&b, "user=alice|running|2|1|10M|pending|yes, not yet\nuser=bob|running|1|0|5M|-|no (own)\nexit=on\nversion=0.13.0\n", "host")
+	for _, want := range []string{"EXIT REQUIRED\n", "pending  yes, not yet\n", "no (own)\n", "the server's setting is on\n", "not yet: the container keeps the network it has",
+		"only remote-cc 0.13.0 or newer may start sessions"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("no %q in:\n%s", want, b.String())
 		}

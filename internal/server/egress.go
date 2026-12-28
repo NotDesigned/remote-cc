@@ -94,3 +94,25 @@ func RequireExit(c Config, name, value string) error {
 	printUpdate(os.Stdout, f)
 	return nil
 }
+
+// RequireVersion sets the oldest remote-cc (X.Y.Z; "" for any) that may start
+// sessions on the server; deploy/rcc-claude turns the others away.
+func RequireVersion(c Config, version string) error {
+	conn, err := c.open()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	f, err := conn.Elevated(remote.Vars("DIR", c.InstallDir, "VERSION", version,
+		"COMPOSE_B64", remote.Base64(deploy.ComposeUser))+c.workerParam(), scripts.Host("server/require-version.sh"))
+	if err != nil {
+		return fmt.Errorf("setting require-version failed: %w", err)
+	}
+	if version == "" {
+		fmt.Printf("%s: any remote-cc may start sessions\n", c.Dest)
+	} else {
+		fmt.Printf("%s: only remote-cc %s or newer may start sessions\n", c.Dest, version)
+	}
+	printUpdate(os.Stdout, f)
+	return nil
+}

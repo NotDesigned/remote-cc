@@ -190,6 +190,63 @@ func TestRemoveExit(t *testing.T) {
 	}
 }
 
+// server require-version: every container gets the oldest version it lets in,
+// and one with sessions is told at once.
+func TestRequireVersion(t *testing.T) {
+	h := newFakeHost(t, "alice", "bob")
+	set := func(v string) (string, error) {
+		return h.run("server/require-version.sh", "", withWorker(h, []string{"VERSION=" + v, "COMPOSE_B64=" + b64("user compose v2\n")})...)
+	}
+	envOf := func(u string) string { return strings.TrimSpace(h.read(filepath.Join(h.fake, "c/rcc-"+u, "env"))) }
+	setting, gw := filepath.Join(h.dir, "require-version"), filepath.Join(h.fake, "c/gw")
+
+	h.write(filepath.Join(gw, "old-image"), "")
+	if _, err := set("0.13.0"); err == nil || !strings.Contains(h.stderr, "run server update first") || exists(setting) {
+		t.Fatalf("an image that cannot check: %v %q", err, h.stderr)
+	}
+	os.Remove(filepath.Join(gw, "old-image"))
+	h.write(filepath.Join(gw, "release"), "0.13.2\n")
+	for _, v := range []string{"0.13.3", "0.14.0", "1.0.0"} {
+		if _, err := set(v); err == nil || !strings.Contains(h.stderr, "runs remote-cc 0.13.2") || exists(setting) || h.composeLog() != "" {
+			t.Fatalf("%s, newer than the server: %v %q", v, err, h.stderr)
+		}
+	}
+	h.write(filepath.Join(h.fake, "c/rcc-alice/sessions"), "1\n")
+	for _, v := range []string{"0.13.2", "0.13.0"} {
+		out, err := set(v)
+		if err != nil || !strings.Contains(out, "updated= bob\n") || !strings.Contains(out, "pending= alice(1)\n") || envOf("bob") != "RCC_REQUIRE_VERSION="+v {
+			t.Fatalf("%s: %v %q, bob has %q", v, err, out, envOf("bob"))
+		}
+		if m := h.read(filepath.Join(h.fake, "c/rcc-alice/fs/rcc-require-version")); m != v+"\n" {
+			t.Errorf("alice's sessions are checked for %q", m)
+		}
+	}
+	if list, _ := h.run("server/user-list.sh", ""); !strings.Contains(list, "\nversion=0.13.0\n") {
+		t.Errorf("server user list: %q", list)
+	}
+	// Beside the other setting, and kept by it and by server update.
+	egressHost(t, h, "sha:e1")
+	if out, err := requireExit(h, "bob", "on"); err != nil || envOf("bob") != "RCC_EXIT_REQUIRED=1\nRCC_REQUIRE_VERSION=0.13.0" || h.netOf("rcc-bob") != "net-exit-only" {
+		t.Fatalf("with an exit: %v %q, bob has %q", err, out, envOf("bob"))
+	}
+	// Any version again, also for alice, whose sessions still run.
+	if out, err := set(""); err != nil || envOf("bob") != "RCC_EXIT_REQUIRED=1" || exists(setting) || exists(filepath.Join(h.dir, "users/alice/compose.override.yml")) {
+		t.Fatalf("off: %v %q, bob has %q", err, out, envOf("bob"))
+	}
+	if m := h.read(filepath.Join(h.fake, "c/rcc-alice/fs/rcc-require-version")); m != "" {
+		t.Errorf("alice's sessions are still checked for %q", m)
+	}
+	// An image of the deployer's own that does not say its release.
+	h.write(filepath.Join(gw, "release"), "claude-2.1.330\n")
+	if out, err := set("0.13.0"); err != nil {
+		t.Fatalf("%v %q", err, out)
+	}
+	// A new user has it from the start.
+	if out, err := h.run("server/user-add.sh", "", "NAME=carol", "KEYS_B64=", "COMPOSE_B64="+b64("user compose\n")); err != nil || envOf("carol") != "RCC_REQUIRE_VERSION=0.13.0" {
+		t.Errorf("carol: %v %q, has %q", err, out, envOf("carol"))
+	}
+}
+
 // A server that never required an exit has nothing of it.
 func TestNoExitNetworkByDefault(t *testing.T) {
 	h := newFakeHost(t, "alice")

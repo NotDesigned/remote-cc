@@ -21,7 +21,8 @@ import (
 // "compose". $FAKE/mounts/<path, / as _> names the containers that mount
 // <path>. $FAKE/net/<network> is there once "network create" ran; of a
 // container, <container>/netmode is the network its files named when compose
-// made it, and of the gateway, networks are those beside net. $FAKE/c/<container>/evil is run
+// made it, and env what compose.override.yml sets; of the gateway, networks are
+// those beside net, and release its image's. $FAKE/c/<container>/evil is run
 // instead of any sh the scripts start in that container: its user is root there.
 const fakeDocker = `#!/bin/sh
 st="$FAKE/c"
@@ -33,7 +34,8 @@ compose)
   if [ -f "$FAKE/compose-fails" ] && pwd | grep -qF -- "$(cat "$FAKE/compose-fails")"; then exit 7; fi
   net=$(sed -n 's/^ *name: //p' compose.override.yml 2>/dev/null)
   case "$(pwd)" in
-  */users/*) c=$st/rcc-$(basename "$(pwd)"); mkdir -p "$c"; echo "${net:-$(sed -n 's/^RCC_NETWORK=//p' .env)}" > "$c/netmode" ;;
+  */users/*) c=$st/rcc-$(basename "$(pwd)"); mkdir -p "$c"; echo "${net:-$(sed -n 's/^RCC_NETWORK=//p' .env)}" > "$c/netmode"
+    sed -n "s/^ *\(RCC_[A-Z_]*\): '\(.*\)'\$/\1=\2/p" compose.override.yml > "$c/env" 2>/dev/null ;;
   */egress) ;;
   *) [ ! -d "$st/gw" ] || echo "$net" > "$st/gw/networks" ;;
   esac
@@ -57,6 +59,8 @@ inspect)
     *compose.project*) cat "$st/$c/project" 2>/dev/null || true ;;
     "{{.State.Running}}") if [ "$(cat "$st/$c/running" 2>/dev/null)" = false ]; then echo false; else echo true; fi ;;
     *State.Running*State.Restarting*) case "$(cat "$st/$c/running" 2>/dev/null)" in false) echo false false ;; looping) echo true true ;; *) echo true false ;; esac ;;
+    *Config.Env*) cat "$st/$c/env" 2>/dev/null || true ;;
+    *image.version*) cat "$st/$c/release" 2>/dev/null || true ;;
     *NetworkMode*) cat "$st/$c/netmode" 2>/dev/null || true ;;
     *NetworkSettings*) cat "$st/$c/networks" 2>/dev/null || true ;;
     *Mounts*) cat "$st/$c/egress" 2>/dev/null || true ;;
@@ -81,6 +85,7 @@ exec)
   echo "$c $*" >> "$FAKE/exec.log"
   case "$1" in
   claude) echo 2.0.0 ;;
+  test) [ ! -f "$st/$c/old-image" ] || exit 1 ;;
   ssh-keyscan) echo "127.0.0.1 ssh-ed25519 AAAA" ;;
   date) shift; date "$@" ;;
   sh)

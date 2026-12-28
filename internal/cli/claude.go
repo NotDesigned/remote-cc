@@ -33,8 +33,8 @@ const standInMarker = "remote-cc stands in for claude"
 // server's image has it.
 var managed = map[string]bool{"update": true, "upgrade": true, "install": true, "migrate-installer": true}
 
-// asClaude runs rcc as claude: args are claude's.
-func asClaude(args []string) int {
+// asClaude runs rcc (of this version) as claude: args are claude's.
+func asClaude(args []string, version string) int {
 	remote.Prog = "remote-cc"
 	if os.Getenv(nestedEnv) != "" {
 		// A command of a remote-cc session (Claude's Bash) runs claude: the
@@ -68,7 +68,7 @@ func asClaude(args []string) int {
 	if err := procjob.KillOnExit(); err != nil {
 		fmt.Fprintln(os.Stderr, "rcc: warning: child processes may outlive rcc:", err)
 	}
-	c := client.Config{Target: remote.Target{Dest: u.Server, Verbose: os.Getenv("RCC_VERBOSE") == "1"},
+	c := client.Config{Version: version, Target: remote.Target{Dest: u.Server, Verbose: os.Getenv("RCC_VERBOSE") == "1"},
 		Account: u.Account, Profile: u.History, Dir: projectRoot(cwd), Cwd: cwd, ClaudeArgs: args,
 		NoPrompt: os.Getenv("RCC_PROMPT") == "0", ClaudeEnv: true, ForwardAuth: os.Getenv("RCC_FORWARD_AUTH") == "1",
 		MirrorHistory: os.Getenv("RCC_HISTORY_MIRROR") == "1"}

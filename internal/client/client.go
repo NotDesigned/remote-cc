@@ -69,6 +69,9 @@ type Config struct {
 	RCB *rcb.Profile
 	// RCBLink reaches the workbench RCB came from (grants, exit checks, logins).
 	RCBLink *rcb.Link
+	// Version is this remote-cc's: the server may want a newer one (server
+	// require-version, deploy/rcc-claude).
+	Version string
 	// Cwd is Claude Code's working directory, Dir or inside it (default Dir).
 	Cwd string
 	// ClaudeEnv passes on the variables that configure Claude Code
@@ -508,7 +511,8 @@ func (s *session) startScripts() (startScripts, error) {
 	sandbox := s.facts["uid"] == "0" && !s.cfg.NoIsSandbox
 	common := remote.Vars("RUN", s.run, "CACHE", s.cacheDir(), "R", s.remote, "PROF", s.prof, "CFG", s.ccfg,
 		"ACCT_DIR", s.acct, "DEFCFG", s.cfg0, "HOMECFG", homeCfg, "SHIM_SHA", shimSHA, "EXTRA", strings.Join(s.extra, "\n"))
-	launch := common + remote.Vars("CLAUDE", s.facts["claude"], "SANDBOX", remote.Bool(sandbox), "LOCAL_GIT", remote.Bool(!s.cfg.RemoteGit), "CWD", s.cwd) +
+	launch := common + remote.Vars("CLAUDE", s.facts["claude"], "SANDBOX", remote.Bool(sandbox), "LOCAL_GIT", remote.Bool(!s.cfg.RemoteGit), "CWD", s.cwd,
+		"RCC_CLIENT_VERSION", strings.TrimPrefix(s.cfg.Version, "v")) +
 		rcbVars(s.cfg.RCB, true) + remote.Vars("RCB_GRANT", s.grant) + remote.SetArgs(claudeArgs) + scripts.Client("client/launch.sh")
 	return startScripts{
 		start: common + remote.Vars("LAUNCH_B64", remote.Base64(launch), "NOTES_B64", remote.Base64(notes)) +

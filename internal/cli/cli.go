@@ -192,6 +192,9 @@ func commandTable() []*command {
 		{name: "server require-exit", args: "SERVER on|off", group: gServer, ssh: true, summary: "make every session use an exit (--rcb), or not",
 			help: []def{server, require, {"off", "sessions without --rcb use the server's own network (the default)"}},
 			opts: []option{installDir}, nargs: [2]int{2, 2}, run: runRequireExit},
+		{name: "server require-version", args: "SERVER VERSION|off", group: gServer, ssh: true, summary: "set the oldest remote-cc that may start sessions",
+			help: []def{server, {"VERSION", "like " + firstVersionTold + ", the lowest possible: older ones do not say their version"}, {"off", "any (the default)"}},
+			opts: []option{installDir}, nargs: [2]int{2, 2}, run: runRequireVersion},
 		{name: "server user add", args: "SERVER NAME", group: gServer, ssh: true, summary: "add a user, and print an invite unless --key is given",
 			help: []def{server, user}, opts: []option{key, userAlias, installDir, publicHost}, nargs: [2]int{2, 2}, run: runUserAdd},
 		{name: "server user invite", args: "SERVER NAME", group: gServer, ssh: true, summary: "print a new invite for a user",
@@ -259,7 +262,7 @@ func Main(args []string, version string) int {
 	case "rcc-shim", "git", "rg": // a development build uploaded as the shim (bin/git, rg/rg too)
 		return shimcmd.Main(args)
 	case "claude": // claude install's link or copy
-		return asClaude(args[1:])
+		return asClaude(args[1:], version)
 	}
 	remote.Prog = prog
 	args = args[1:]

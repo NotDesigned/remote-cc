@@ -7,7 +7,8 @@
 pid=$(cat "$RUN/pid")
 RCC_TOKEN=$(cat "$RUN/token")
 # RCC_ROOT is the project, for the rg and git shims.
-export RCC_SOCK="unix:$RUN/s" RCC_TOKEN RCC_ROOT="$R" CLAUDE_CODE_SHELL_PREFIX="$CACHE/shims/$SHIM_SHA/rcc-shim"
+# RCC_CLIENT_VERSION: for the server's require-version (deploy/rcc-claude).
+export RCC_SOCK="unix:$RUN/s" RCC_TOKEN RCC_CLIENT_VERSION RCC_ROOT="$R" CLAUDE_CODE_SHELL_PREFIX="$CACHE/shims/$SHIM_SHA/rcc-shim"
 # Grep and Glob take rg from PATH: rg/rg searches the project on the computer.
 RCC_REAL_RG=$(command -v rg || true)
 export RCC_REAL_RG USE_BUILTIN_RIPGREP=0 PATH="$CACHE/shims/$SHIM_SHA/rg:$PATH"

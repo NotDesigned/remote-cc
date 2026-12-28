@@ -1,7 +1,8 @@
 # shellcheck shell=sh
 # One "user=name|state|keys|sessions|size|update|exit" line per user, then
-# "egress=pending" while the egress host waits for an update and "exit=on" or
-# off, the server's require-exit. exit: whether the user must use an exit;
+# "egress=pending" while the egress host waits for an update, "exit=on" or off,
+# the server's require-exit, and "version=X.Y.Z", its require-version ("": any).
+# exit: whether the user must use an exit;
 # "(own)": by a setting of their own; "not yet": their container is still on
 # the other network. Restarts the
 # pending-update worker (WORKER_B64, see lib/docker.sh) if updates wait and
@@ -23,4 +24,5 @@ for n in $(user_names); do
 done
 if [ -f "$DIR/egress/update-pending" ]; then echo "egress=pending"; fi
 echo "exit=$(cat "$DIR/require-exit" 2>/dev/null || echo off)"
+echo "version=$(required_version)"
 start_worker

@@ -124,14 +124,14 @@ func checkClean(t *testing.T, home string) {
 func TestSessionEndToEnd(t *testing.T) {
 	cfg, home := fakeServer(t, `
 read -r line; echo "stdin: $line"
-echo "config: ${CLAUDE_CONFIG_DIR#"$HOME"}"
+echo "config: ${CLAUDE_CONFIG_DIR#"$HOME"}, remote-cc $RCC_CLIENT_VERSION"
 echo "last argument: $(for a; do :; done; echo "$a")"
 "$CLAUDE_CODE_SHELL_PREFIX" 'echo "bash: $PWD"; echo to-stderr >&2; exit 4'; echo "code $?"
 exit 3`)
-	cfg.ClaudeArgs = []string{"-p", "it's me"}
+	cfg.ClaudeArgs, cfg.Version = []string{"-p", "it's me"}, "v1.2.3"
 	out, errOut, code := runCaptured(t, cfg, "hello\n")
 	dir, _ := filepath.EvalSymlinks(cfg.Dir)
-	want := "stdin: hello\nconfig: /.local/share/rcc/accounts/work\nlast argument: it's me\nbash: " + dir + "\ncode 4\n"
+	want := "stdin: hello\nconfig: /.local/share/rcc/accounts/work, remote-cc 1.2.3\nlast argument: it's me\nbash: " + dir + "\ncode 4\n"
 	if out != want || code != 3 || errOut != "to-stderr\n" {
 		t.Errorf("code %d\nstdout: %s\nwant: %s\nstderr: %s", code, out, want, errOut)
 	}

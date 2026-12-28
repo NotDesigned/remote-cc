@@ -167,13 +167,16 @@ func UserList(c Config) error {
 // printUsers prints user-list.sh's output as a table.
 func printUsers(w io.Writer, out, target string) {
 	var rows [][]string
-	pending, egress, own, notYet, exit := false, false, false, false, ""
+	pending, egress, own, notYet, exit, version := false, false, false, false, "", ""
 	for _, l := range strings.Split(out, "\n") {
 		if l == "egress=pending" {
 			egress = true
 		}
 		if v, ok := strings.CutPrefix(l, "exit="); ok {
 			exit = v
+		}
+		if v, ok := strings.CutPrefix(l, "version="); ok {
+			version = v
 		}
 		if v, ok := strings.CutPrefix(l, "user="); ok {
 			f := strings.Split(v, "|")
@@ -198,6 +201,9 @@ func printUsers(w io.Writer, out, target string) {
 	}
 	if notYet {
 		fmt.Fprintln(w, "not yet: the container keeps the network it has until it is replaced, once its sessions end (or by server update)")
+	}
+	if version != "" {
+		fmt.Fprintf(w, "only remote-cc %s or newer may start sessions (server require-version)\n", version)
 	}
 	if egress {
 		fmt.Fprintln(w, "egress host: an update waits for the --rcb sessions to end")
