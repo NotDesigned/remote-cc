@@ -357,13 +357,11 @@ func TestRequireVersion(t *testing.T) {
 		}
 	}
 	// Her container has the check; one that waits for the image with it has not.
-	for old, want := range map[bool]string{false: "later=\n", true: "later= alice\n"} {
-		if old {
-			h.write(filepath.Join(h.fake, "c/rcc-alice/old-image"), "")
-		}
+	for _, want := range []string{"later=\n", "later= alice\n"} {
 		if out, err := set("0.13.0"); err != nil || !strings.HasSuffix(out, want) {
-			t.Errorf("old image %v: %v %q", old, err, out)
+			t.Errorf("%v %q, not %q", err, out, want)
 		}
+		h.write(filepath.Join(h.fake, "c/rcc-alice/old-image"), "")
 	}
 	if list, _ := h.run("server/user-list.sh", ""); !strings.Contains(list, "\nversion=0.13.0\n") {
 		t.Errorf("server user list: %q", list)
